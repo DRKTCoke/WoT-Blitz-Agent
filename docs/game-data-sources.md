@@ -1471,6 +1471,47 @@ added/removed）与 `grass`（grass.bin 每实例 12 字节），UI 据此展示
 地图 36、schema `mechanics:187` + `stats.clip:249`、unresolved 0；物品 consumables 4 /
 provisions 9，科技树边 0。回归 `tools/test_version_diff.py`（15 例）。
 
+**炮管和配置覆盖修复（2026-11-28）**。`export_research_loadout.py` 将客户端逐炮 `<maxHealth>`
+导为 `research/modules` 的 `turrets[].guns[].stats.maxHealth`，沿用 `DefResolver` 的内联覆盖共享、
+同层重复标签取最后一个。比较器沿用逐炮塔的模块配对，两边均有数值时将差异输出到坦克 `changes[]`，
+路径为 `research.gun:<炮塔>/<炮名>:<等级>.stats.maxHealth`，类别为 `survivability`，供 WotbTools
+参数区和详情显示。单边字段保留在 `schema.stats.maxHealth`；历史版本对需从各自客户端补导两边。
+仅配对配置的数值变化也会生成坦克条目，重复配置键仍归未解析；概要装甲按 `TankResolver::ArmorData`
+的扁平字段（如 `hull_sides`）读取，沿用 `armor.hull.sides` 等输出路径。回归 18 例。
+
+BlitzInfo 的 `11.22.0_1` 页面默认比较上一槽位 `11.22`，本次读取显示 0 辆数值变化及 1 个传奇涂装。
+实际同口径对照是 BlitzInfo 的 `11.22` 页面（底稿 `11.21.0_1`），其 12 辆参数变化里，旧结果漏掉
+Lycan（`_120mm_Kaliburn`，700→999999）和 Morbid（`_100mm_Gun_Oth96_Morbid`，100000→999999）。
+数值变更已从两版客户端 `other/components/guns.xml.dvpl` 的 `<shared>` 核实。Equalizer 的模式系数
+仍缺少已验证的双版本数据源，现有资产包的常规坦克装甲字段不包含该系数。
+[BlitzInfo 11.22](https://blitzinfo.app/en/wg/11.22/changes) · [BlitzInfo 11.22.0_1](https://blitzinfo.app/en/wg/11.22.0_1/changes)
+
+本地候选的同一版本对严格重算为新增 3 / 变化 21（装甲模型 5、配置 10）/ 未解析 0。
+按客户端车辆 stem 对齐，BlitzInfo 的 3 辆新增、12 辆参数变化和 5 辆装甲变化均可定位到候选条目。
+Equalizer 的两条系数分别为 Lorraine 120 Alby `1.18 → 1.15` 和 Matilda `3.64 → 3.10`。
+两份候选用独立 release id，生产版本对与其来源包继续按既有 release id 对应。
+
+**逐车装配（2026-11-28，比较器 0.1.2）**。用同一车辆 ID 在两版 `research/modules` 中的国别、
+stem、等级、标签和槽位配合各自的物品目录计算可装配集合。消耗品／补给按客户端 `common` 模式、
+`isAbility` 和 `vehicleFilter` 筛选，匹配块内条件用 AND，多个块用 OR，排除优先；`clip` 取车辆的
+弹鼓／连发配置标志。装备取车辆 `optDevicePreset` 或默认预设的左右选项。仅两边都能识别的目录、
+车辆，以及可判定的物品参与比较。以 stem 匹配，物品重命名、全局数值变化和目录顺序不产生逐车增减。
+`changes[]` 与摘要 `chips[]` 使用 `loadout.<consumables|provisions|devices>.<stem>`，物品所在一侧携带
+`stem` 和可用的 `name_*`，另一侧是 `null`。消耗品和补给槽位用 `loadout.consumableSlots`、
+`loadout.provisionSlots` 的前后数值。类别 `loadout` 足以让车辆进入参数区。11.22 实测新增一条既有车辆
+装配变化，Lorraine 120 Alby 的 `newAutoloader`（炮弹装填加速）。全局物品比较仍从 `items.json` 读取。
+
+**物品字段详情（2026-11-28，比较器 0.1.3）**。`summary.json.itemChanges` 给消耗品与补给保留
+物品身份、图标 stem、变更状态、字段路径与前后值。适用或排除规则各只有一个子句且其他谓词一致时，
+以车辆 ID 列表的集合差输出 `vehicles.added/removed`，并用对应版本的国别与客户端 stem 解析车名。
+规则结构或其他谓词变化时保留整项前后值。逐车 `loadout.*` 也携带物品目录的 `icon`，WotbTools
+复用其 `common/research/icons/items/` 图标。`items.json` 保持原字段路径契约。
+
+客户端车辆标签 `no_voiceover` 属语音元数据，在研发差异中统一排除，物品适用条件仍读原标签。
+11.22 的 IS-2 Pravda SP、Firefly Saunders SP、Hetzer Kamesan SP、Tiger Kuromorimine SP、
+Pz. IV Ankou SP 仅增加此标签，因此从研发列表移至技术记录。真实版本对为新增 3、变化 16、
+技术记录 496、未解析 0。物品详情为消耗品 4 条、补给 9 条，均为车辆范围更新。
+
 **本地伺服**：`scripts/serve_asset_pack.mjs` 第 5 个参数是 diffs 根目录（默认
 `release/diffs`），路径 `/diffs/...` 与 `/v/<id>/...` 共用同一 origin：
 
@@ -1479,7 +1520,7 @@ node scripts/serve_asset_pack.mjs 8129 release/asset_pack release/datasets relea
 # WotbTools: ?assets=http://127.0.0.1:8129&view=agent-version-diff
 ```
 
-**发布约束（尚未发布）**：`/diffs` 不是 dataset manifest 的一部分，也不进对象库的
+**静态 `/diffs` 发布约束**：`/diffs` 不属于 dataset manifest，也不进对象库的
 release 树。发布到 `https://assets.wotbtools.com` 时必须满足：
 
 1. 两边 dataset 的 release 已上线且不可变；
@@ -1488,9 +1529,26 @@ release 树。发布到 `https://assets.wotbtools.com` 时必须满足：
 4. 旧 pair 保留回滚，不做「只保留最新」的清理；
 5. 发布动作属对外变更，需单独确认（本轮只落本地通道与 WotbTools 页面）。
 
-**边界**：只做主线相邻版本，不做跨大版本/任意两版比较；不做 `Data/` 源树 diff；
-3D 产物只标记「变了」，不做逐字节/几何级 diff；WotbTools 页面与预览窗口归 WotbTools
-仓（本轮未发 WASM、不改 pin）。
+**即时比较（2026-11-28）**。资产 origin 的 `/versions.json` 列出可选版本和发布身份，
+`/v/<id>/{version,manifest}.json` 提供逐版本清单。服务 `tools/serve_version_compare.py`
+从发布目录读取这三层元数据，核对 `dataset_id`、release、manifest SHA-256 与内容摘要后，
+按选定方向调用同一个语义比较引擎。允许 active/deprecated 正式版和超测版组合。请求前缀为
+`/compare/v1/<from>/<fromRelease>/<to>/<toRelease>/`，下面提供 `summary.json`、`items.json` 和
+逐车、逐图明细。发布身份变化返回 409，浏览器重新读取版本目录。服务按两端有序发布身份缓存
+最近 8 组结果，同一冷请求共享计算，最多同时计算两组。结果只缓存于进程内。
+
+本地启动示例从 Agent 仓根目录运行。资产脚本将 `/compare/v1/` 转给本机比较服务，默认端口为 8135。
+
+```sh
+python tools/serve_version_compare.py --datasets-root release/datasets
+node scripts/serve_asset_pack.mjs 8123
+```
+
+生产把比较服务接到资产 origin Caddy，读取只读的 `/srv/wotb-assets`。WotbTools Android 5.9.0
+起用在线摘要做发布就绪检查，原生代理对 `/compare/v1/` 透传状态并跳过磁盘缓存。
+旧客户端仍用上述相邻版静态 `/diffs`。资产服务的部署文件在 WotbTools 的资产 origin 分支。
+
+比较器读取导出的资产包，`Data/` 源树和几何级差异由其他工具处理。WotbTools 负责页面与预览窗口。
 
 ---
 

@@ -132,7 +132,9 @@
 | fuelTank | `weight`、`maxHealth`、`price`（无 `level`） |
 | chassis | `rotationSpeed`、`terrainResistance`（3 值：硬/中/软）、`maxLoad`、`weight`、`maxHealth`、`bulkHealthFactor`、`brakeForce`、`level`、`price` |
 | turret | `rotationSpeed`、`circularVisionRadius`、`maxHealth`、`weight`、`yawLimits`、`primaryArmor`、`level`、`price` |
-| gun | `reloadTime`、`aimingTime`、`shotDispersionRadius`、`maxAmmo`、`pitchLimits`、`rotationSpeed`、`weight`（共享定义）、`invisibilityFactorAtShot`、`<shots>`（弹种列表） |
+| gun | `reloadTime`、`aimingTime`、`shotDispersionRadius`、`maxAmmo`、`maxHealth`（炮管生命值）、`pitchLimits`、`rotationSpeed`、`weight`（共享定义）、`invisibilityFactorAtShot`、`<shots>`（弹种列表） |
+
+逐车研究数据将炮管生命值写入 `turrets[].guns[].stats.maxHealth`。炮塔下的火炮内联定义覆盖同名共享组件，同层重复标签取最后一个。未定义该字段时省略。
 
 ### 2.3 模块 id ✅
 

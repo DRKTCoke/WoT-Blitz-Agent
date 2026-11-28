@@ -693,6 +693,7 @@ def export_module_kind(root: ET.Element, kind: str, comp: Components,
                         continue
                     gshared = comp.shared_def("guns", g.tag)
                     glocal = comp.local_id("guns", g.tag)
+                    gun = DefResolver(g, gshared)
                     gm = module_common_fields(g, gshared, glocal, names_by_lang, tables_by_lang, nation)
                     gm["stats"] = {
                         "reloadTime": ffloat(g, "reloadTime") or ffloat(gshared, "reloadTime"),
@@ -709,7 +710,10 @@ def export_module_kind(root: ET.Element, kind: str, comp: Components,
                     }
                     # pitchLimits 是元素型（<min>/<max>[+front/back/transition]，重复标签
                     # last-wins）——复用提取链 parse_pitch 的权威解析，不自行猜文本格式。
-                    gm["stats"]["pitchLimits"] = parse_pitch(DefResolver(g, gshared))
+                    gm["stats"]["pitchLimits"] = parse_pitch(gun)
+                    max_health = gun.ints("maxHealth", default=None)
+                    if max_health is not None:
+                        gm["stats"]["maxHealth"] = max_health
                     clip = last_child(g, "clip")
                     if clip is not None:
                         gm["stats"]["clip"] = shot_sequence(clip)

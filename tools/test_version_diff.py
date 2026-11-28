@@ -20,10 +20,14 @@ import pathlib
 import struct
 import sys
 import tempfile
+import xml.etree.ElementTree as ET
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 import version_diff as vd  # noqa: E402
+from asset_release import content_digest, manifest_sha256  # noqa: E402
+from serve_version_compare import Comparisons, RequestError  # noqa: E402
+from export_research_loadout import Components, export_module_kind  # noqa: E402
 
 
 def _sha(data: bytes) -> str:
@@ -169,6 +173,11 @@ def test_config_duplicate_is_unpaired() -> None:
     old = base_tank()["configs"][0]
     result = vd.diff_configs([old, dict(old)], [old])
     assert result["unpairedOld"], "重复 localId 必须进 unpaired，不能按下标配对"
+    assert not result["changed"] and not result["added"] and not result["removed"]
+    old_tank = {**base_tank(), "configs": [old, dict(old)]}
+    detail = vd.diff_tank("1", base_cache()["1"], base_cache()["1"], old_tank, base_tank(),
+                          {}, {}, None, None, {}, {})
+    assert detail["_schemaOnly"] and detail["unresolved"][0].startswith("configs.unpairedOld:")
 
 
 def test_shell_global_ids_only_is_ignored() -> None:
@@ -327,6 +336,179 @@ def test_build_pair_added_and_changed() -> None:
                    if item["status"] == "changed" for change in item["chips"])
 
 
+def test_build_pair_preserves_config_only_change() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        old = root / "old"
+        new = root / "new"
+        out = root / "out"
+        write_pack(old, dataset="a", release="a-r1", caches=base_cache(),
+                   tanks={"1": base_tank()}, modules=base_modules(), tree=base_tree(), maps={})
+        write_pack(new, dataset="b", release="b-r1", caches=base_cache(),
+                   tanks={"1": base_tank({"reload_time": 9.0})}, modules=base_modules(),
+                   tree=base_tree(), maps={})
+        entry = vd.build_pair(old, new, out, strict=True)
+        assert entry["counts"]["tanks"]["changed"] == 1
+        assert entry["counts"]["tanks"]["configChanged"] == 1
+        summary = vd.load_json(out / entry["path"] / "summary.json")
+        row, = summary["tanks"]
+        assert row["categories"] == ["firepower"]
+        chip, = row["chips"]
+        assert (chip["changePath"], chip["old"], chip["new"]) == ("reload_time", 8.3, 9.0)
+        detail = vd.load_json(out / entry["path"] / row["detail"])
+        change, = detail["configs"]["configs"][0]["changes"]
+        assert change == {"path": "reload_time", "category": "firepower", "old": 8.3, "new": 9.0}
+
+
+def test_live_comparison_binds_ordered_dataset_manifests() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        datasets = root / "datasets"
+        entries = []
+        for dataset, hp in (("a", 680), ("b", 700)):
+            pack = datasets / dataset
+            cache = base_cache()
+            cache["1"]["hp"] = hp
+            write_pack(pack, dataset=dataset, release=f"{dataset}-r1", caches=cache,
+                       tanks={"1": base_tank()}, maps={})
+            manifest = vd.load_json(pack / "manifest.json")
+            version = vd.load_json(pack / "version.json")
+            version.update(status="active", generated=manifest["generated"],
+                           manifest_sha256=manifest_sha256(pack), content_digest=content_digest(pack, manifest))
+            if dataset == "b":
+                version["variant"] = "test"
+            _write_json(pack / "version.json", version)
+            entries.append({"id": dataset, **version})
+        _write_json(root / "versions.json", {"schema": 1, "datasets": entries})
+        live = Comparisons(datasets)
+        forward = live.compare("a", "a-r1", "b", "b-r1")
+        reverse = live.compare("b", "b-r1", "a", "a-r1")
+        assert live.compare("a", "a-r1", "b", "b-r1") is forward
+        assert forward["summary.json"]["pair"]["to"]["variant"] == "test"
+        for result, before, after in ((forward, 680, 700), (reverse, 700, 680)):
+            assert result["tanks/1.json"]["changes"][0]["old"] == before
+            assert result["tanks/1.json"]["changes"][0]["new"] == after
+        try:
+            live.compare("a", "a-r0", "b", "b-r1")
+        except RequestError as error:
+            assert error.status == 409
+        else:
+            raise AssertionError("a stale catalog release must not be compared")
+        _write_json(datasets / "a" / "manifest.json", {"version": 1, "files": []})
+        try:
+            Comparisons(datasets).compare("a", "a-r1", "b", "b-r1")
+        except RequestError as error:
+            assert error.status == 409
+        else:
+            raise AssertionError("an altered manifest must not be compared")
+
+
+def test_build_pair_compares_each_vehicle_loadout() -> None:
+    def item(stem, **fields):
+        return {"stem": stem, "mode": "common", "name_en": stem, **fields}
+
+    target_rule = {"ids": ["ussr:T-34"], "tiers": {"min": 4, "max": 5}, "nations": ["ussr"]}
+    old_consumables = {"items": [item("unchanged"), item("clipExcluded", filter={"exclude": [{"extendedTags": ["clip"]}]})]}
+    new_consumables = {"items": [
+        item("unchanged", name_en="renamed"),
+        item("clipExcluded", filter={"exclude": [{"extendedTags": ["clip"]}]}),
+        item("targeted", filter={"include": [target_rule]}),
+        item("excluded", filter={"include": [target_rule], "exclude": [{"ids": ["1"]}]}),
+        item("ability", isAbility=True), item("specialMode", mode="madgames"),
+    ]}
+    entry = {**base_modules()[0], "consumableSlots": 3, "provisionSlots": 3}
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        cases = (
+            ("old", old_consumables, [item("food")], ["rammer"], {}),
+            ("new", new_consumables, [], ["rammer", "optics"], {"is_burst": True}),
+        )
+        for side, consumables, provisions, devices, config in cases:
+            cache = base_cache()
+            cache.update(base_cache("2"))
+            doc = {"devices": [item(stem) for stem in devices],
+                   "presets": {"defaultPreset": [{"left": stem} for stem in devices]}}
+            write_pack(root / side, dataset=side, release=side, caches=cache,
+                       tanks={"1": base_tank(config), "2": base_tank()},
+                       modules=[entry, {**entry, "tankId": 2, "name": "Other"}],
+                       maps={},
+                       extra_files={"research/consumables.json": consumables,
+                                    "research/provisions.json": {"items": provisions}, "research/devices.json": doc})
+        out = root / "out"
+        pair = vd.build_pair(root / "old", root / "new", out, strict=True)
+        summary = vd.load_json(out / pair["path"] / "summary.json")
+        assert pair["counts"]["tanks"]["changed"] == 2
+        assert all("loadout" in row["categories"] for row in summary["tanks"])
+        for row in summary["tanks"]:
+            detail = vd.load_json(out / pair["path"] / row["detail"])
+            loadout = {change["path"]: change for change in detail["changes"] if change["category"] == "loadout"}
+            expected = {"loadout.devices.optics", "loadout.provisions.food"}
+            if row["id"] == 1:
+                expected.update({"loadout.consumables.targeted", "loadout.consumables.clipExcluded"})
+                assert loadout["loadout.consumables.targeted"]["new"]["stem"] == "targeted"
+                assert loadout["loadout.consumables.clipExcluded"]["new"] is None
+            assert loadout.keys() == expected
+            assert loadout["loadout.provisions.food"]["old"]["stem"] == "food"
+
+
+def test_item_details_preserve_values_and_name_filter_membership() -> None:
+    def item(ids, power):
+        return {"id": 29, "stem": "reload", "icon": "reload", "name_en": "Reload boost",
+                "filter": {"include": [{"ids": ids, "nations": ["france"]}]}, "script": {"power": power}}
+
+    old = {"consumables": {"items": [item(["france:A", "france:B"], 10)]}}
+    new = {"consumables": {"items": [item(["france:B", "france:C"], 12)]}}
+    _, details = vd.diff_items(old, new, {"france:A": "A"}, {"france:C": "C"})
+    rule, power = details["consumables"]
+    assert rule["field"] == "filter.include" and rule["item"]["icon"] == "reload"
+    assert rule["vehicles"] == {"removed": [{"id": "france:A", "name": "A"}],
+                                "added": [{"id": "france:C", "name": "C"}]}
+    assert (power["field"], power["old"], power["new"]) == ("script.power", 10, 12)
+    new["consumables"]["items"][0]["filter"]["include"][0]["nations"] = ["uk"]
+    _, details = vd.diff_items(old, new, {}, {})
+    rule = details["consumables"][0]
+    assert "vehicles" not in rule and rule["new"][0]["nations"] == ["uk"]
+
+
+def test_voiceover_tag_is_not_a_research_change() -> None:
+    assert not vd.diff_research({"tags": ["collectible"]}, {"tags": ["no_voiceover", "collectible"]}, {}, {})["changed"]
+    changes = vd.diff_research({"tags": []}, {"tags": ["no_voiceover", "collectible"]}, {}, {})["changes"]
+    assert len(changes) == 1 and changes[0]["new"] == ["collectible"]
+
+
+def test_flat_cache_armor_reaches_tank_summary() -> None:
+    old = base_cache()["1"]
+    new = {**old, "armor": {**old["armor"], "hull_sides": 65}}
+    detail = vd.diff_tank("1", old, new, None, None, {}, {}, None, None, {}, {})
+    assert detail["categories"] == ["armor"]
+    assert detail["chips"] == [{"path": "armor.hull.sides", "old": 50, "new": 65}]
+
+
+def test_gun_health_exports_and_reaches_tank_summary() -> None:
+    root = ET.fromstring("<tank><turrets0><turret><guns><gun>shared</gun></guns></turret></turrets0></tank>")
+    with tempfile.TemporaryDirectory() as tmp:
+        components = Components(pathlib.Path(tmp))
+        components.shared["guns"]["gun"] = ET.fromstring("<gun><maxHealth>700</maxHealth></gun>")
+        old = {"turrets": export_module_kind(root, "turrets", components, {}, {}, "other")}
+        inline = root.find("./turrets0/turret/guns/gun")
+        ET.SubElement(inline, "maxHealth").text = "100000"
+        ET.SubElement(inline, "maxHealth").text = "999999"
+        new = {"turrets": export_module_kind(root, "turrets", components, {}, {}, "other")}
+
+    cache = base_cache()["1"]
+    detail = vd.diff_tank("1", cache, cache, None, None, {}, {}, old, new, {}, {})
+    change, = detail["changes"]
+    assert change["path"].startswith("research.gun:") and change["path"].endswith(".stats.maxHealth")
+    assert (change["old"], change["new"], change["category"]) == (700, 999999, "survivability")
+    assert "survivability" in detail["categories"]
+    assert not detail["research"]["changes"]
+    assert detail["chips"] == [{"path": change["path"], "old": 700, "new": 999999}]
+
+    old["turrets"][0]["guns"][0]["stats"].pop("maxHealth")
+    legacy = vd.diff_research(old, new, {}, {})
+    assert not legacy["changed"] and legacy["schema"]["added"] == {"stats.maxHealth": 1}
+
+
 def test_config_chip_carries_structured_path_and_identity():
     configs = {
         "configs": [{
@@ -433,6 +615,13 @@ def main() -> int:
         test_destructibles_health_vs_rename,
         test_lineage_validation,
         test_build_pair_added_and_changed,
+        test_build_pair_preserves_config_only_change,
+        test_live_comparison_binds_ordered_dataset_manifests,
+        test_build_pair_compares_each_vehicle_loadout,
+        test_item_details_preserve_values_and_name_filter_membership,
+        test_voiceover_tag_is_not_a_research_change,
+        test_flat_cache_armor_reaches_tank_summary,
+        test_gun_health_exports_and_reaches_tank_summary,
         test_config_chip_carries_structured_path_and_identity,
         test_config_added_produces_changed_tank,
         test_map_scenery_instance_counts,

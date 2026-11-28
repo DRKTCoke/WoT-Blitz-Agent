@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+"""Serve request-time version diffs from the asset origin's published datasets."""
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import pathlib
+import re
+from collections import OrderedDict
+from concurrent.futures import Future
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Lock
+from urllib.parse import urlsplit
+
+from asset_release import DATASET_ID_RE, ReleaseError, content_digest, load_manifest, load_version, manifest_sha256
+from version_diff import DiffError, compare_pair, load_json
+
+RELEASE = r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}"
+RESOURCE = r"(?:summary|items|meta)\.json|(?:tanks|maps)/[0-9]+\.json"
+ROUTE = re.compile(rf"/compare/v1/([^/]+)/({RELEASE})/([^/]+)/({RELEASE})/({RESOURCE})")
+
+
+class RequestError(Exception):
+    def __init__(self, status: int, message: str):
+        super().__init__(message)
+        self.status = status
+
+
+class Comparisons:
+    def __init__(self, datasets: pathlib.Path, asset_root: pathlib.Path | None = None):
+        self.datasets = datasets.resolve()
+        self.asset_root = asset_root.resolve() if asset_root else self.datasets.parent
+        if not self.datasets.is_relative_to(self.asset_root):
+            raise ValueError("datasets root must be inside the asset root")
+        self.lock = Lock()
+        self.results: OrderedDict = OrderedDict()
+        self.inflight: dict[tuple, Future] = {}
+
+    def snapshot(self, catalog: dict, dataset: str, release: str) -> tuple[pathlib.Path, dict]:
+        entry = catalog.get(dataset)
+        if entry is None or entry.get("status") not in {"active", "deprecated"}:
+            raise RequestError(404, "Dataset is unavailable")
+        if entry.get("release") != release:
+            raise RequestError(409, "Dataset release changed. Reload the version catalog.")
+        pack = (self.datasets / dataset).resolve()
+        if not pack.is_relative_to(self.asset_root) or not pack.is_dir():
+            raise RequestError(503, "Dataset is unavailable")
+        version = load_version(pack)
+        if (version["dataset_id"] != dataset or version["status"] == "revoked"
+                or any(version[key] != entry.get(key) for key in ("release", "manifest_sha256", "content_digest"))):
+            raise RequestError(409, "Dataset version does not match the catalog")
+        return pack, version
+
+    def compare(self, source: str, source_release: str, target: str, target_release: str) -> dict:
+        if not DATASET_ID_RE.fullmatch(source) or not DATASET_ID_RE.fullmatch(target) or source == target:
+            raise RequestError(400, "Choose two different dataset IDs")
+        catalog = load_json(self.datasets.parent / "versions.json")
+        if catalog.get("schema") != 1 or not isinstance(catalog.get("datasets"), list):
+            raise RequestError(503, "Version catalog is unavailable")
+        by_id = {entry["id"]: entry for entry in catalog["datasets"]}
+        snapshots = [self.snapshot(by_id, source, source_release), self.snapshot(by_id, target, target_release)]
+        key = tuple((v["dataset_id"], v["release"], v["manifest_sha256"]) for _, v in snapshots)
+        with self.lock:
+            if key in self.results:
+                self.results.move_to_end(key)
+                return self.results[key]
+            existing = self.inflight.get(key)
+            if existing is None:
+                if len(self.inflight) >= 2:
+                    raise RequestError(503, "Comparison service is busy. Try again.")
+                pending: Future = Future()
+                self.inflight[key] = pending
+
+        if existing is not None:
+            return existing.result()
+        try:
+            for pack, version in snapshots:
+                manifest = load_manifest(pack)
+                if (manifest_sha256(pack) != version["manifest_sha256"]
+                        or content_digest(pack, manifest) != version["content_digest"]):
+                    raise RequestError(409, "Dataset manifest does not match the catalog")
+            _, resources = compare_pair(snapshots[0][0], snapshots[1][0])
+            with self.lock:
+                self.results[key] = resources
+                if len(self.results) > 8:
+                    self.results.popitem(last=False)
+            pending.set_result(resources)
+            return resources
+        except Exception as error:
+            pending.set_exception(error)
+            raise
+        finally:
+            with self.lock:
+                self.inflight.pop(key)
+
+
+def handler_for(service: Comparisons):
+    class Handler(BaseHTTPRequestHandler):
+        timeout = 30
+
+        def do_GET(self):
+            try:
+                path = urlsplit(self.path).path
+                if path == "/healthz":
+                    self.send_json(200, {"status": "ok"})
+                    return
+                match = ROUTE.fullmatch(path)
+                if not match:
+                    raise RequestError(404, "Comparison resource not found")
+                *sides, resource = match.groups()
+                result = service.compare(*sides).get(resource)
+                if result is None:
+                    raise RequestError(404, "Comparison resource not found")
+            except RequestError as error:
+                self.send_json(error.status, {"error": str(error)})
+            except (DiffError, ReleaseError, OSError, KeyError, TypeError, ValueError):
+                logging.exception("Comparison failed")
+                self.send_json(503, {"error": "Comparison data is unavailable"})
+            else:
+                self.send_json(200, result)
+
+        def do_HEAD(self):
+            self.do_GET()
+
+        def send_json(self, status: int, data: dict):
+            raw = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(raw)
+
+    return Handler
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--datasets-root", type=pathlib.Path, default=pathlib.Path("release/datasets"))
+    parser.add_argument("--asset-root", type=pathlib.Path, help="Allowed root for dataset link targets")
+    parser.add_argument("--bind", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8135)
+    args = parser.parse_args()
+    service = Comparisons(args.datasets_root, args.asset_root)
+    with ThreadingHTTPServer((args.bind, args.port), handler_for(service)) as server:
+        print(f"Version comparison listening on {args.bind}:{server.server_port}", flush=True)
+        server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()
