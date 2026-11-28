@@ -275,16 +275,35 @@ lumber_01、neptune_01）分段表与基础变体一致，共用基础目录。�
 （版本策略见 [AGENTS.md](../AGENTS.md)；现值以 Cargo.toml / 本目录 index.md §版本与发行为准）。消费方按 **commit + sha256** 锁定，
 落到自己的 `/wasm/<40 位 commit>/` 目录；**不浮动跟随 upstream main**。
 
-### 2.3 `/diffs` 版本变更通道（派生数据，本地已通、生产未发布）
+### 2.3 `/diffs` 版本变更通道（旧版客户端的生产静态通道）
 
 `tools/version_diff.py` 把相邻主线 dataset 的语义差异写到 `release/diffs/`
 （`index.json` + 每个 pair 的 `summary.json` / `tanks/<id>.json` / `maps/<id>.json` /
 `items.json`）。它**不是** dataset manifest 的一部分，不占对象库 release 树；本地由
-`scripts/serve_asset_pack.mjs` 第 5 个参数伺服，生产 origin 尚未发布。发布时必须与两边
+`scripts/serve_asset_pack.mjs` 第 5 个参数伺服。生产通道于 2026-11-28 上线，发布时必须与两边
 dataset 的不可变 release id 绑定，整 pair 目录不可变，并在页面侧回读
 `/v/<id>/version.json` 校验 release。完整契约、语义配对规则与当前计数见
 [game-data-sources.md](game-data-sources.md) §5.8；WotbTools 页面
 `?view=agent-version-diff&from=&to=` 消费该通道（前端归 WotbTools，无需 WASM pin）。
+
+11.22 炮管生命值修复本地候选存于 `release/version-diff-gun-health-verified/`。以对应客户端和旧版
+SmartDLC 覆盖层重读逐炮定义，历史端 1558 个炮位、新版端 1561 个炮位均有 `stats.maxHealth`。
+候选各更新 9 份 `research/modules/*.json`、`research/meta.json` 及包清单和版本戳；全量校验分别为
+7817 / 7843 件。严格重算的单个版本对共 61 个 diff 文件（144,018 字节），新增 3、变化 21、
+未解析 0。生产索引仍对应上一段的两组已发布版本对。
+
+装配变更候选见 `release/version-diff-loadout/diffs`，以同一对本地候选包为输入。`tools/version_diff.py`
+0.1.2 在现有车辆条目中补出 Lorraine 120 Alby 的炮弹装填加速增项。版本对仍为新增 3、变化 21、
+未解析 0，61 个 diff 文件共 144,555 字节。装配来源文件与字段见 [game-data-sources.md](game-data-sources.md) §5.8。
+
+含物品详情的本地候选位于 `release/version-diff-item-details/diffs`。同一对输入严格重算为
+56 个文件、138,515 字节。摘要展开 4 条消耗品和 9 条补给字段变化，13 条均匹配 WotbTools
+已打包图标。过滤五辆 SP 的语音元数据后，坦克变化 16、技术记录 496、未解析 0。
+
+即时比较使用每个已登记版本现有的 `manifest.json` 和 `version.json`，新增版本随 `versions.json`
+登记进入 `/compare/v1/`。这些清单跟随各自的资产 release；服务进程按需计算和缓存所请求的版本组合。
+本地联调使用 4 个已登记版本（3 个正式槽位、1 个超测），共 12 种有向组合。静态 `/diffs` 仍是旧版
+客户端的数据面，在线服务与它使用同一比较引擎。主机部署和服务契约见 [game-data-sources.md](game-data-sources.md) §5.8。
 
 ## 三、跨领域接线点与护栏
 
