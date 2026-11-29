@@ -383,7 +383,7 @@ def test_live_comparison_binds_ordered_dataset_manifests() -> None:
             _write_json(pack / "version.json", version)
             entries.append({"id": dataset, **version})
         _write_json(root / "versions.json", {"schema": 1, "datasets": entries})
-        live = Comparisons(datasets)
+        live = Comparisons(datasets, warm_reverse=False)
         forward = live.compare("a", "a-r1", "b", "b-r1")
         reverse = live.compare("b", "b-r1", "a", "a-r1")
         assert live.compare("a", "a-r1", "b", "b-r1") is forward
@@ -426,7 +426,7 @@ def test_live_comparison_keeps_full_pair_matrix_cached() -> None:
             _write_json(pack / "version.json", version)
             entries.append({"id": dataset, **version})
         _write_json(root / "versions.json", {"schema": 1, "datasets": entries})
-        live = Comparisons(datasets)
+        live = Comparisons(datasets, warm_reverse=False)
         pairs = [(f, t) for f in ("a", "b", "c", "d") for t in ("a", "b", "c", "d") if f != t]
         assert len(pairs) == 12
         first = {pair: live.compare(pair[0], f"{pair[0]}-r1", pair[1], f"{pair[1]}-r1") for pair in pairs}
@@ -450,7 +450,7 @@ def test_live_comparison_rejects_when_inflight_cap_is_saturated() -> None:
             _write_json(pack / "version.json", version)
             entries.append({"id": dataset, **version})
         _write_json(root / "versions.json", {"schema": 1, "datasets": entries})
-        live = Comparisons(datasets, max_inflight=2)
+        live = Comparisons(datasets, max_inflight=2, warm_reverse=False)
         release = threading.Event()
         real_compare_pair = svc.compare_pair
 
@@ -488,6 +488,59 @@ def test_live_comparison_rejects_when_inflight_cap_is_saturated() -> None:
         finally:
             svc.compare_pair = real_compare_pair
             release.set()
+
+
+def test_live_comparison_warms_reverse_pair_for_swap() -> None:
+    # 正向算完的瞬间后台预热反向（同一条真实计算路径）：
+    # 用户切换方向时必须直接命中缓存，而不是再等一次 4-15s 的冷计算。
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        datasets = root / "datasets"
+        entries = []
+        for dataset, hp in (("a", 680), ("b", 700)):
+            pack = datasets / dataset
+            cache = base_cache()
+            cache["1"]["hp"] = hp
+            write_pack(pack, dataset=dataset, release=f"{dataset}-r1", caches=cache,
+                       tanks={"1": base_tank()}, maps={})
+            manifest = vd.load_json(pack / "manifest.json")
+            version = vd.load_json(pack / "version.json")
+            version.update(status="active", generated=manifest["generated"],
+                           manifest_sha256=manifest_sha256(pack), content_digest=content_digest(pack, manifest))
+            _write_json(pack / "version.json", version)
+            entries.append({"id": dataset, **version})
+        _write_json(root / "versions.json", {"schema": 1, "datasets": entries})
+        live = Comparisons(datasets)
+        real_compare_pair = svc.compare_pair
+        calls: list[tuple[str, str]] = []
+        call_lock = threading.Lock()
+
+        def counting_compare_pair(base, target, **kwargs):
+            result = real_compare_pair(base, target, **kwargs)
+            with call_lock:
+                calls.append((pathlib.Path(base).name, pathlib.Path(target).name))
+            return result
+
+        svc.compare_pair = counting_compare_pair
+        try:
+            forward = live.compare("a", "a-r1", "b", "b-r1")
+            reverse_key = (("b", "b-r1", manifest_sha256(datasets / "b")),
+                           ("a", "a-r1", manifest_sha256(datasets / "a")))
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline and (reverse_key not in live.results or len(calls) < 2):
+                time.sleep(0.01)
+            assert reverse_key in live.results, "reverse pair was not warmed"
+            assert sorted(calls) == [("a", "b"), ("b", "a")], calls
+            warmed = live.results[reverse_key]
+            reverse = live.compare("b", "b-r1", "a", "a-r1")
+            assert reverse is warmed
+            assert len(calls) == 2, calls  # 命中预热缓存，不再计算
+            assert reverse is not forward
+            assert reverse["tanks/1.json"]["changes"][0]["old"] == 700
+            assert reverse["tanks/1.json"]["changes"][0]["new"] == 680
+            assert forward["tanks/1.json"]["changes"][0]["old"] == 680
+        finally:
+            svc.compare_pair = real_compare_pair
 
 
 def test_build_pair_compares_each_vehicle_loadout() -> None:
@@ -698,6 +751,7 @@ def main() -> int:
         test_research_clip_is_schema_only,
         test_live_comparison_keeps_full_pair_matrix_cached,
         test_live_comparison_rejects_when_inflight_cap_is_saturated,
+        test_live_comparison_warms_reverse_pair_for_swap,
         test_research_stem_rename_and_unlock_resolution,
         test_items_lobby_icon_is_schema_only,
         test_map_variant_self_key_is_not_new_map,

@@ -7,6 +7,7 @@ import json
 import logging
 import pathlib
 import re
+import threading
 from collections import OrderedDict
 from concurrent.futures import Future
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -29,7 +30,7 @@ class RequestError(Exception):
 
 class Comparisons:
     def __init__(self, datasets: pathlib.Path, asset_root: pathlib.Path | None = None,
-                 *, max_results: int = 64, max_inflight: int = 4):
+                 *, max_results: int = 64, max_inflight: int = 4, warm_reverse: bool = True):
         self.datasets = datasets.resolve()
         self.asset_root = asset_root.resolve() if asset_root else self.datasets.parent
         if not self.datasets.is_relative_to(self.asset_root):
@@ -38,6 +39,7 @@ class Comparisons:
         # 有序配对（N 个 dataset 即 N*(N-1) 条），否则被挤出的配对会整段重算。
         self.max_results = max_results
         self.max_inflight = max_inflight
+        self.warm_reverse = warm_reverse
         self.lock = Lock()
         self.results: OrderedDict = OrderedDict()
         self.inflight: dict[tuple, Future] = {}
@@ -79,6 +81,14 @@ class Comparisons:
 
         if existing is not None:
             return existing.result()
+        result = self._run_compute(key, snapshots, pending)
+        # 切换方向是同一个配对的反向请求（独立缓存键，冷计算同样是 4-15s）。
+        # 正向算完的瞬间在后台用同一条真实计算路径把反向预热掉，用户交换方向时直接命中缓存。
+        if self.warm_reverse:
+            self._warm_reverse(snapshots)
+        return result
+
+    def _run_compute(self, key: tuple, snapshots: list, pending: Future) -> dict:
         try:
             for pack, version in snapshots:
                 manifest = load_manifest(pack)
@@ -98,6 +108,27 @@ class Comparisons:
         finally:
             with self.lock:
                 self.inflight.pop(key)
+
+    def _warm_reverse(self, snapshots: list) -> None:
+        reverse = list(reversed(snapshots))
+        reverse_key = tuple((v["dataset_id"], v["release"], v["manifest_sha256"]) for _, v in reverse)
+        with self.lock:
+            if reverse_key in self.results or reverse_key in self.inflight:
+                return
+            # 预热是尽力而为：槽位被真实请求占满时直接放弃，绝不挤掉用户请求。
+            if len(self.inflight) >= self.max_inflight:
+                return
+            pending: Future = Future()
+            self.inflight[reverse_key] = pending
+
+        def warm() -> None:
+            try:
+                self._run_compute(reverse_key, reverse, pending)
+            except Exception:
+                # 预热失败留给下一次真实请求按常规路径重算；future 已带异常，不吞并发等待者。
+                pass
+
+        threading.Thread(target=warm, name="compare-warm-reverse", daemon=True).start()
 
 
 def handler_for(service: Comparisons):
