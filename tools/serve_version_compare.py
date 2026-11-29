@@ -28,11 +28,16 @@ class RequestError(Exception):
 
 
 class Comparisons:
-    def __init__(self, datasets: pathlib.Path, asset_root: pathlib.Path | None = None):
+    def __init__(self, datasets: pathlib.Path, asset_root: pathlib.Path | None = None,
+                 *, max_results: int = 64, max_inflight: int = 4):
         self.datasets = datasets.resolve()
         self.asset_root = asset_root.resolve() if asset_root else self.datasets.parent
         if not self.datasets.is_relative_to(self.asset_root):
             raise ValueError("datasets root must be inside the asset root")
+        # 冷计算一次要加载两份数据集的全部坦克/地图（实测 4-15s），缓存必须装下全部
+        # 有序配对（N 个 dataset 即 N*(N-1) 条），否则被挤出的配对会整段重算。
+        self.max_results = max_results
+        self.max_inflight = max_inflight
         self.lock = Lock()
         self.results: OrderedDict = OrderedDict()
         self.inflight: dict[tuple, Future] = {}
@@ -67,7 +72,7 @@ class Comparisons:
                 return self.results[key]
             existing = self.inflight.get(key)
             if existing is None:
-                if len(self.inflight) >= 2:
+                if len(self.inflight) >= self.max_inflight:
                     raise RequestError(503, "Comparison service is busy. Try again.")
                 pending: Future = Future()
                 self.inflight[key] = pending
@@ -83,7 +88,7 @@ class Comparisons:
             _, resources = compare_pair(snapshots[0][0], snapshots[1][0])
             with self.lock:
                 self.results[key] = resources
-                if len(self.results) > 8:
+                if len(self.results) > self.max_results:
                     self.results.popitem(last=False)
             pending.set_result(resources)
             return resources
