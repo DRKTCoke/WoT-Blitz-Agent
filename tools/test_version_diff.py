@@ -20,10 +20,13 @@ import pathlib
 import struct
 import sys
 import tempfile
+import threading
+import time
 import xml.etree.ElementTree as ET
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
+import serve_version_compare as svc  # noqa: E402
 import version_diff as vd  # noqa: E402
 from asset_release import content_digest, manifest_sha256  # noqa: E402
 from serve_version_compare import Comparisons, RequestError  # noqa: E402
@@ -403,6 +406,90 @@ def test_live_comparison_binds_ordered_dataset_manifests() -> None:
             raise AssertionError("an altered manifest must not be compared")
 
 
+def test_live_comparison_keeps_full_pair_matrix_cached() -> None:
+    # 冷计算一次要 4-15s；结果缓存必须装下全部有序配对（4 个 dataset 即 12 条），
+    # 被挤出的配对会整段重算，页面表现为"切一次方向等好几秒"。
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        datasets = root / "datasets"
+        entries = []
+        for dataset in ("a", "b", "c", "d"):
+            pack = datasets / dataset
+            cache = base_cache()
+            cache["1"]["hp"] = 680 + ord(dataset)
+            write_pack(pack, dataset=dataset, release=f"{dataset}-r1", caches=cache,
+                       tanks={"1": base_tank()}, maps={})
+            manifest = vd.load_json(pack / "manifest.json")
+            version = vd.load_json(pack / "version.json")
+            version.update(status="active", generated=manifest["generated"],
+                           manifest_sha256=manifest_sha256(pack), content_digest=content_digest(pack, manifest))
+            _write_json(pack / "version.json", version)
+            entries.append({"id": dataset, **version})
+        _write_json(root / "versions.json", {"schema": 1, "datasets": entries})
+        live = Comparisons(datasets)
+        pairs = [(f, t) for f in ("a", "b", "c", "d") for t in ("a", "b", "c", "d") if f != t]
+        assert len(pairs) == 12
+        first = {pair: live.compare(pair[0], f"{pair[0]}-r1", pair[1], f"{pair[1]}-r1") for pair in pairs}
+        for pair in pairs:
+            assert live.compare(pair[0], f"{pair[0]}-r1", pair[1], f"{pair[1]}-r1") is first[pair]
+
+
+def test_live_comparison_rejects_when_inflight_cap_is_saturated() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        datasets = root / "datasets"
+        entries = []
+        for dataset in ("a", "b", "c"):
+            pack = datasets / dataset
+            write_pack(pack, dataset=dataset, release=f"{dataset}-r1", caches=base_cache(),
+                       tanks={"1": base_tank()}, maps={})
+            manifest = vd.load_json(pack / "manifest.json")
+            version = vd.load_json(pack / "version.json")
+            version.update(status="active", generated=manifest["generated"],
+                           manifest_sha256=manifest_sha256(pack), content_digest=content_digest(pack, manifest))
+            _write_json(pack / "version.json", version)
+            entries.append({"id": dataset, **version})
+        _write_json(root / "versions.json", {"schema": 1, "datasets": entries})
+        live = Comparisons(datasets, max_inflight=2)
+        release = threading.Event()
+        real_compare_pair = svc.compare_pair
+
+        def slow_compare_pair(base, target, **kwargs):
+            if not release.wait(timeout=10):
+                raise AssertionError("compute stub was not released")
+            return real_compare_pair(base, target, **kwargs)
+
+        svc.compare_pair = slow_compare_pair
+        try:
+            failures: list[RequestError] = []
+
+            def run(pair: tuple[str, str]) -> None:
+                try:
+                    live.compare(pair[0], f"{pair[0]}-r1", pair[1], f"{pair[1]}-r1")
+                except RequestError as error:
+                    failures.append(error)
+
+            busy_pair = ("a", "b")
+            blocked = [("a", "c"), ("b", "c")]
+            workers = [threading.Thread(target=run, args=(pair,)) for pair in blocked]
+            for worker in workers:
+                worker.start()
+            deadline = time.monotonic() + 5
+            while len(live.inflight) < len(blocked) and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert len(live.inflight) == len(blocked), live.inflight.keys()
+            run(busy_pair)
+            assert [error.status for error in failures] == [503], failures
+            release.set()
+            for worker in workers:
+                worker.join(timeout=15)
+                assert not worker.is_alive()
+            assert len(live.results) == len(blocked)
+        finally:
+            svc.compare_pair = real_compare_pair
+            release.set()
+
+
 def test_build_pair_compares_each_vehicle_loadout() -> None:
     def item(stem, **fields):
         return {"stem": stem, "mode": "common", "name_en": stem, **fields}
@@ -609,6 +696,8 @@ def main() -> int:
         test_armor_plate_changes,
         test_mechanics_is_schema_only,
         test_research_clip_is_schema_only,
+        test_live_comparison_keeps_full_pair_matrix_cached,
+        test_live_comparison_rejects_when_inflight_cap_is_saturated,
         test_research_stem_rename_and_unlock_resolution,
         test_items_lobby_icon_is_schema_only,
         test_map_variant_self_key_is_not_new_map,
