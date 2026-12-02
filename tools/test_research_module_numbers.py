@@ -5,6 +5,12 @@ from export_research_loadout import export_module_kind
 
 
 class ModuleNumbersTest(unittest.TestCase):
+    def test_last_inline_occurrence_matches_the_vehicle_resolver(self):
+        root = ET.fromstring("<v><engines><Engine><power>450</power><power>0</power></Engine></engines></v>")
+        rows = export_module_kind(root, "engines", None, {}, {}, "usa",
+                                  ids_map={"Engine": 1}, shared_map={})
+        self.assertEqual(rows[0]["stats"]["power"], 0.0)
+
     def test_inline_zero_missing_and_shared_values_in_exported_module(self):
         root = ET.fromstring("<vehicle><engines><Engine><power>0</power></Engine></engines></vehicle>")
         shared = ET.fromstring("<Engine><power>450</power><weight>300</weight></Engine>")

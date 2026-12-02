@@ -124,9 +124,9 @@ def ffloat(el: ET.Element | None, tag: str) -> float | None:
 
 
 def module_float(inline: ET.Element, shared: ET.Element | None, tag: str) -> float | None:
-    """An explicit zero in the vehicle definition overrides the national component."""
-    value = ffloat(inline, tag)
-    return ffloat(shared, tag) if value is None else value
+    """The last inline occurrence wins over the shared value, including an explicit zero."""
+    raw = DefResolver(inline, shared).text(tag)
+    return float(raw) if raw else None
 
 
 def fint(el: ET.Element | None, tag: str) -> int | None:
@@ -1875,13 +1875,14 @@ def main() -> None:
     if args.merge and top_shells_path.exists():
         previous_shells = json.loads(top_shells_path.read_text(encoding="utf-8"))
         merged_top_shells.update({
-            int(k): v for k, v in (previous_shells.get("tanks") or {}).items()
+            int(k): v["slots"] if isinstance(v, dict) else v
+            for k, v in previous_shells["tanks"].items()
         })
     merged_top_shells.update(top_shells_by_tank)
     if merged_top_shells:
         top_shells_path.write_text(json.dumps({
             "meta": {"gameVersion": version, "count": len(merged_top_shells)},
-            "tanks": {str(k): merged_top_shells[k] for k in sorted(merged_top_shells)},
+            "tanks": {str(k): {"slots": merged_top_shells[k]} for k in sorted(merged_top_shells)},
         }, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
         print(f"   [upgrade] top shells: {len(merged_top_shells)} tanks -> {top_shells_path}")
 

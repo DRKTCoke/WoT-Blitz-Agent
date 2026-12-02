@@ -205,7 +205,7 @@ lumber_01、neptune_01）分段表与基础变体一致，共用基础目录。�
 | `index.json` | 1 | 打包器生成（地图 id → `key`（资产目录）/`display`/`variantKey`（注册表原 key）/`variant`（场景变体标签，来自 GLB `scene.extras.variantByMapId`））。同 space 变体共用一份资产，预览端按 id 切变体、按标签取该变体的基地点位 |
 | `manifest.json` | — | 打包器生成（全量 sha256；本身不登记自己） |
 
-研究模块中的内联数值优先于共享组件，包括固定炮塔的 0 kg。
+研究模块的末个内联数值优先于共享组件，包括固定炮塔的 0 kg。XI 顶级弹槽旁路支持按车型读取 `slots` 和历史直接数组。
 
 **`scenery.glb` 的语义 extras（2026-10-18）**：材质 `extras.sky` 由客户端 `Skyobject`
 材质模板/着色器判定（消费端不再按节点名猜天穹；旧包无标记才名字 fallback）；
