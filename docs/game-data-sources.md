@@ -652,10 +652,11 @@ play_wpn_{small|mid|main|large|huge|huge_extra|auto}_3p
 
 ### 2.9 UI 单图元素 ← 客户端 Gfx（国家旗帜 / 勋章 / 技能图标，2026-11-25）
 
-**车顶命中提示**：`tools/export_ui_elements.py --group battle-damage` 按客户端
-`UI/Screens/Battle/DamageInfo/DamageInfoMarker.styles.yaml` 使用的图集帧导出 8 个图标。
-源为 `Gfx/UI/BattleScreenHUD/icon_shooting-fb_*_m@2x.txt.dvpl`，按记录的尺寸与偏移还原透明画布，
-输出到资产包 `ui/battle-damage/` 的无损 WebP。同时导出客户端 `Gfx/Battle/HUD/TankMarkers/bg_damage-info_icon-bg@2x` 原始图标底板。客户端两侧履带共用 tracks，乘员共用 crew。
+**模块与乘员状态**：`tools/export_ui_elements.py --group battle-damage` 使用客户端
+`Gfx/UI/DamagedModules/` 下的 `DamagedModulesDamageTankIcon@2x` 与
+`DamagedModulesDamageCrew@2x` 图集。保留黄色受损帧、红色损坏帧的原像素和透明画布偏移，
+输出到 `ui/battle-damage/{部件}-damaged.webp` 与 `{部件}-destroyed.webp`。
+两侧履带共用一组图标，各乘员角色保留原图形。
 
 **其他资源形态**：下列资源是 `*.packed.webp.dvpl`，DVPL 壳内就是 RIFF/WEBP 裸字节
 （VP8X，含 alpha）——**剥壳即得、无需重编码**，与 §2.5 坦克封面同一口径

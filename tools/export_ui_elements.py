@@ -7,7 +7,7 @@ RIFF/WEBP 裸字节（VP8X，含 alpha），校验 CRC/长度后原样落盘。�
 
 资源组（显式白名单，不做目录猜测）：
 
-  * `battle-damage` `Gfx/UI/BattleScreenHUD`  DamageInfoMarker 模块／乘员图标（2x 图集切片）
+  * `battle-damage` `Gfx/UI/DamagedModules`  模块／乘员的黄红状态图标（2x 图集切片）
   * `flags`        `Gfx/Lobby/flags`         国家/子国家旗帜（9 国 + 7 子国家 + gold；
                                               9 种角色前缀，UI 绑定见下）
   * `medals`       `Gfx/Lobby/medals`        勋章/奖励图（180 个资源）
@@ -67,7 +67,7 @@ GAME_DIR_CANDIDATES = [
 ]
 
 GROUP_DIRS = {
-    "battle-damage": "Gfx/UI/BattleScreenHUD",
+    "battle-damage": "Gfx/UI/DamagedModules",
     "flags": "Gfx/Lobby/flags",
     "medals": "Gfx/Lobby/medals",
     "crew-skills": "Gfx/UI/CrewSkillIcons",
@@ -78,8 +78,23 @@ GROUP_DIRS = {
 
 SUFFIX = ".packed.webp.dvpl"
 FRAME_SUFFIX = ".txt.dvpl"
-BATTLE_DAMAGE_ICONS = ("ammo-rack", "crew", "engine", "fuel", "gun", "tower", "tracks", "triplex")
-BATTLE_DAMAGE_BG = "Gfx/Battle/HUD/TankMarkers/bg_damage-info_icon-bg@2x.packed.webp.dvpl"
+BATTLE_DAMAGE_FRAMES = {
+    # The atlases contain neutral frames first, followed by the yellow and red frames.
+    "DamagedModulesDamageTankIcon": {
+        "ammo-rack": (7, 14), "fuel": (8, 15), "gun": (9, 16), "tracks": (10, 17),
+        "triplex": (11, 18), "engine": (12, 19), "tower": (13, 20),
+    },
+    "DamagedModulesDamageCrew": {
+        "loader": (5, 10), "radioman": (6, 11), "driver": (7, 12),
+        "gunner": (8, 13), "commander": (9, 14),
+    },
+}
+BATTLE_DAMAGE_SPRITES = {
+    f"{icon}-{variant}": (f"{descriptor}@2x{FRAME_SUFFIX}", frame)
+    for descriptor, icons in BATTLE_DAMAGE_FRAMES.items()
+    for icon, frames in icons.items()
+    for variant, frame in zip(("damaged", "destroyed"), frames)
+}
 
 
 class UiAssetError(ValueError):
@@ -147,9 +162,7 @@ def collect(group: str, data_root: pathlib.Path) -> list[str]:
     因此枚举必须同时扫描 `packs/<组目录>`，不能只看 `Data/`。
     """
     if group == "battle-damage":
-        return [f"icon_shooting-fb_{icon}_m@2x{FRAME_SUFFIX}" for icon in BATTLE_DAMAGE_ICONS] + [
-            pathlib.PurePosixPath(BATTLE_DAMAGE_BG).name,
-        ]
+        return sorted(BATTLE_DAMAGE_SPRITES)
     rels: set[str] = set()
     base = data_root / GROUP_DIRS[group]
     if base.is_dir():
@@ -165,28 +178,27 @@ def collect(group: str, data_root: pathlib.Path) -> list[str]:
 
 
 def source_relative(group: str, rel: str) -> str:
-    if group == "battle-damage" and rel == pathlib.PurePosixPath(BATTLE_DAMAGE_BG).name:
-        return BATTLE_DAMAGE_BG
+    if group == "battle-damage":
+        rel, _ = BATTLE_DAMAGE_SPRITES[rel]
     return f"{GROUP_DIRS[group]}/{rel}"
 
 
 def out_relative(group: str, rel: str) -> pathlib.Path:
-    suffix = FRAME_SUFFIX if rel.endswith(FRAME_SUFFIX) else SUFFIX
-    return pathlib.Path(group) / (rel.removesuffix(suffix) + ".webp")
+    return pathlib.Path(group) / (rel.removesuffix(SUFFIX) + ".webp")
 
 
-def _battle_damage_sprite(data_root: pathlib.Path, descriptor: pathlib.Path, atlases: dict) -> bytes:
+def _battle_damage_sprite(data_root: pathlib.Path, descriptor: pathlib.Path, frame: int, atlases: dict) -> bytes:
     """Use the trimmed rectangle and its offset in the original client canvas."""
     from PIL import Image
 
     lines = decode_dvpl(descriptor.read_bytes()).decode("utf-8").splitlines()
-    if len(lines) != 5 or lines[0] != "1" or lines[3] != "1":
-        raise UiAssetError(f"expected one texture and frame: {descriptor.name}")
+    if len(lines) < 5 or lines[0] != "1" or int(lines[3]) != len(lines) - 4 or not 0 <= frame < len(lines) - 4:
+        raise UiAssetError(f"invalid descriptor or frame {frame}: {descriptor.name}")
     atlas_name = lines[1]
     if pathlib.PureWindowsPath(atlas_name).name != atlas_name or not atlas_name.endswith(".packed.webp"):
         raise UiAssetError(f"invalid texture name: {lines[1]}")
     width, height = map(int, lines[2].split())
-    x, y, w, h, ox, oy, texture = map(int, lines[4].split()[:7])
+    x, y, w, h, ox, oy, texture = map(int, lines[4 + frame].split()[:7])
     if (texture != 0 or min(x, y, ox, oy) < 0 or min(w, h) <= 0
             or ox + w > width or oy + h > height):
         raise UiAssetError(f"invalid sprite frame: {descriptor.name}")
@@ -254,10 +266,14 @@ def run(groups: list[str], data_root: pathlib.Path, out: pathlib.Path,
             src = client_path(data_root, rel_src)
             overlay = packs_dir() is not None and src.is_relative_to(packs_dir())
             try:
-                data = (_battle_damage_sprite(data_root, src, atlases) if rel.endswith(FRAME_SUFFIX)
-                        else decode_dvpl(src.read_bytes()))
-                width, height = webp_dimensions(data)
                 base_entry = {"src": rel_src, "out": rel_out.as_posix()}
+                if group == "battle-damage":
+                    _, frame = BATTLE_DAMAGE_SPRITES[rel]
+                    data = _battle_damage_sprite(data_root, src, frame, atlases)
+                    base_entry["frame"] = frame
+                else:
+                    data = decode_dvpl(src.read_bytes())
+                width, height = webp_dimensions(data)
                 if overlay:
                     base_entry["overlay"] = True
                 if list_only:
