@@ -99,6 +99,14 @@ protobuf 顶层恰一个字段，字段号 = 标记类型，wire type = 2：
 同一映射为 `letter = 65 + floor((n-1)/3)`、`number = (n-1)%3 + 1`（6 → B3，与
 BZT 战斗日志逐条对应）。域外值不生成标签（保留原始 `cell`）。
 
+### 履带自动维修完成（`track_repair_events`）
+
+同实体、同钟、同侧的 Type32 两条设备标记 `a4`／`9c` 标记断带候选。
+后续同侧 `a0` 与同实体 Type7 属性 7、9 的空数组同钟时闭合自动维修。
+单独的 `a0` 也会出现于新受损命中，只发布匹配同侧断带和清空证据的事件。
+公开随机战样本中，同族信号与 method16 的状态 18 同钟。
+产物保留 `vehicle_eid`、`component_code`、`broken_at` 和完成 `clock`。
+
 ### 2.2 method38 组件 token → 逐模块损伤（`module_damage_events`）
 
 `method38`（作者射击）尾部组件表 `count × (componentToken u8 + rawState u8)` 逐项展开：
