@@ -108,6 +108,8 @@ plan(--strict)/apply_data_version 增量应用（详见 [index.md](index.md) 202
 | 机动 | `<speedLimits>`、chassis 的 `<rotationSpeed>` |
 | shell `id` | `shells.xml` 的 `<id>`，经 `loadout::blitzkit_shell_global_id` 换算到回放/BlitzKit 的全局弹种域 |
 
+研究模块从车辆 XML 取数值；内联数值为零时保留零，只有缺值才回退到该国共享组件。例如无炮塔 StuG III 的固定炮塔重量为 0 kg。
+
 **弹药列表的权威来源是共享炮定义**：`vehicles/{nation}/components/guns.xml`
 的 `<shots><shell_tag><piercingPower>` 带弹道与穿深；车辆 XML 内联 `<shots>` 是价格/可用性叠加
 （`<shell>shared<price>…`），个别车引用的弹种族与共享定义不同（`J24_Type_57`：内联 base 族在
