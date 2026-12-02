@@ -102,7 +102,7 @@ BZT 战斗日志逐条对应）。域外值不生成标签（保留原始 `cell`
 ### 2.2 method38 组件 token → 逐模块损伤（`module_damage_events`）
 
 `method38`（作者射击）尾部组件表 `count × (componentToken u8 + rawState u8)` 逐项展开：
-`victim_eid` + `component`（31 引擎 / 32 弹药架 / 33 油箱 / 34-35 右左履带 / 36 火炮 /
+`victim_eid` + `component`（31 引擎 / 32 弹药架 / 33 油箱 / 34 左履带 / 35 右履带 / 36 火炮 /
 37 炮塔旋转机 / 38 观察装置 / 39 车长 / 40 驾驶员 / 41 炮手 / 43 装填手 / 42 UNKNOWN 禁猜）
 + `rawState`（**0=命中但无新持久负面 / 1=受损或乘员受伤 / 2=critical 禁用族**）。
 他人路径无此包；`module_crew_states`（method16）继续覆盖全车状态事件。

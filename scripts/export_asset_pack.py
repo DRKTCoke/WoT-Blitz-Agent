@@ -15,7 +15,7 @@
     │         gunMaskSlices.json, tankMechanics.json}
     ├── research/**                     # 坦克百科配置器数据（data/research 非图标部分：全局目录/
     │                                   #   物品/技能/params/strings + 逐车 modules；图标留 WotbTools）
-    ├── ui/{flags,medals,crew-skills,ribbons,tournament,lobby-icons}/**  # 客户端 UI 单图元素
+    ├── ui/{battle-damage,flags,medals,crew-skills,ribbons,tournament,lobby-icons}/**  # 客户端 UI 单图元素
     │                                   #   （data/cache/ui ← tools/export_ui_elements.py；
     │                                   #    DVPL 剥壳裸 webp，docs/game-data-sources.md §2.9）
     └── map/{key}/

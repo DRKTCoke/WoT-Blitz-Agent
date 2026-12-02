@@ -472,7 +472,7 @@ pub fn collect_vehicle_loadout(packets: &[(u32, f32, &[u8])]) -> HashMap<u32, Ve
 /// `[0..4) avatarEid | [4..8) method=16 | [8..12) argLen=10 | [12..16) vehicleId |
 ///  [16] stateCode(codeA) | [17] componentCode(codeB) | [18..22) relatedEntityId`。
 ///
-/// codeB → 组件（PROVEN）：31 引擎 / 32 弹药架 / 33 油箱 / 34 右履带 / 35 左履带 /
+/// codeB → 组件（PROVEN）：31 引擎 / 32 弹药架 / 33 油箱 / 34 左履带 / 35 右履带 /
 /// 36 主炮 / 37 炮塔座圈 / 38 观察装置 / 39 车长 / 40 驾驶员 / 41 炮手 / 43 装填手；
 /// 其余（含缺失的 42）原样保留为 UNKNOWN，不猜。
 /// codeA → 状态：**乘员**（39/40/41/43）：10 震伤 / 22 治愈；**模块**：4 受损降效 /
@@ -513,8 +513,8 @@ impl ModuleComponent {
             31 => Self::Engine,
             32 => Self::AmmoRack,
             33 => Self::FuelTank,
-            34 => Self::RightTrack,
-            35 => Self::LeftTrack,
+            34 => Self::LeftTrack,
+            35 => Self::RightTrack,
             36 => Self::Gun,
             37 => Self::TurretRotator,
             38 => Self::ObservationDevice,
