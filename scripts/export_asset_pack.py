@@ -6,7 +6,7 @@
 
     <包根>/
     ├── index.json                      # 数字 id → key/space/display（前端一次性装载）
-    ├── glb/{tank_id}/model.glb, collision.glb
+      ├── glb/{tank_id}/model.glb, collision.glb, track_damage.glb（可选）
     ├── tank_images/{id}.webp
     ├── tank_images/crops.json          # 逐车封面图内容框（展示层缩放定位；与 tank_images/ 1:1，
     │                                   #   源 data/cache/tank_icon_crops.json ← export_tank_icons --emit-crops）

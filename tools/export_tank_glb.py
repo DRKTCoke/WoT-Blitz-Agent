@@ -24,7 +24,8 @@ BlitzKit 契约要点（对照基准）：
   * 所有节点变换为 identity（姿态由前端运行时写矩阵）；**非姿态节点的静态变换烘进顶点**，
     见下 §静态变换与状态开关（2026-10-10 修正，与 BlitzKit 的有意分歧）；
   * mesh 挂在名为批次号（`0000`/`0001`）的子节点上；mesh 名恒为 `RenderBatch`；
-  * 排除 `HP_*` 特效锚点、`*_crash_*`、`chassis_chassis_*`、`*lod<d>ummy*` 烘焙占位；
+  * 正常模型排除 `HP_*`、`*_crash_*`、`chassis_chassis_*`、`*lod<d>ummy*`。
+    左右断带节点单独写入 `track_damage.glb`。
   * 每个部件的 LOD0 批次里**丢弃 `Shadow_Material` 烘焙阴影**，再取剩余候选；
   * `collision.glb` 按**装甲板号连续 run** 切节点（命名 `<part>_armor_<N>`），与客户端三角序一致；
   * NaN 规范化为 `0x7fc00000`；索引按最大索引自适应 uint16/uint32。
@@ -908,7 +909,11 @@ def missing_mr_factors(m: dict) -> tuple[float, float]:
     return max(0.0, min(1.0, metal)), max(0.0, min(1.0, 1.0 - gloss))
 
 
-def export_visual(sc2_path: pathlib.Path, glb: Glb, tex: TexStore, mode: str, stem: str) -> tuple[list[int], dict]:
+TRACK_DAMAGE_NODES = {"chassis_track_crash_L", "chassis_track_crash_R"}
+
+
+def export_visual(sc2_path: pathlib.Path, glb: Glb, tex: TexStore, mode: str, stem: str, *,
+                  track_damage: bool = False) -> tuple[list[int], dict, list[int]]:
     scene = read_sc2(decode_dvpl(sc2_path.read_bytes()))
     mats = MaterialLib(scene)
     geo = Geometry(sc2_path.with_name(sc2_path.name.replace(".sc2.dvpl", ".scg.dvpl")))
@@ -1042,7 +1047,8 @@ def export_visual(sc2_path: pathlib.Path, glb: Glb, tex: TexStore, mode: str, st
         # 但**必须有 LodComponent**：那是"参与 LOD 系统的渲染实体"的判据，主体部件全部具备；
         # 少数游离对象（Object117 / polySurface2）、动画骨持有节点（hull_anim_bore）与
         # 引用的子场景（EagleSpirit2.sc2）都没有，BlitzKit 产物同样不含。
-        if rc and not _excluded(name) and comps.get("LodComponent") is not None:
+        render_node = name in TRACK_DAMAGE_NODES if track_damage else not _excluded(name)
+        if rc and render_node and comps.get("LodComponent") is not None:
             ro = rc.get("rc.renderObj") or {}
             batches = ro.get("ro.batches") or {}
             # 客户端批次激活规则（同 tools/export_map_glb.py）：lodIndex 取 LOD0 或通配(-1)、
@@ -1208,9 +1214,23 @@ def resolve_tank(game_data: pathlib.Path, nation: str, stem: str) -> dict:
     return res
 
 
+def export_track_damage(sc2_path: pathlib.Path, tex: TexStore, mode: str, stem: str,
+                        out: pathlib.Path) -> int:
+    glb = Glb()
+    roots, _, _ = export_visual(sc2_path, glb, tex, mode, stem, track_damage=True)
+    file = out / "track_damage.glb"
+    if not roots:
+        file.unlink(missing_ok=True)
+        return 0
+    data = glb.finish(roots, "wotb-agent local sc2 exporter")
+    file.write_bytes(data)
+    return len(data)
+
+
 def export_tank(game_data: pathlib.Path, tank_id: int, nation: str, stem: str,
-                out_root: pathlib.Path, mode: str = "semantic", max_tex: int = 0) -> dict:
-    """导出单辆 → <out_root>/<tank_id>/{model.glb,collision.glb}。不抛出缺文件异常。"""
+                out_root: pathlib.Path, mode: str = "semantic", max_tex: int = 0,
+                track_damage_only: bool = False) -> dict:
+    """导出单辆的模型、装甲与可选断带变体。"""
     res = resolve_tank(game_data, nation, stem)
     out = out_root / str(tank_id)
     out.mkdir(parents=True, exist_ok=True)
@@ -1222,6 +1242,11 @@ def export_tank(game_data: pathlib.Path, tank_id: int, nation: str, stem: str,
     try:
         glb = Glb()
         tex = TexStore(res["tex_roots"], max_tex)
+        if track_damage_only:
+            st["track_damage_bytes"] = export_track_damage(res["model_sc2"], tex, mode, stem, out)
+            if not st["track_damage_bytes"]:
+                st["error"] = "no authored broken-track geometry"
+            return st
         roots, s, alt_roots = export_visual(res["model_sc2"], glb, tex, mode, stem)
         data = glb.finish(roots, "wotb-agent local sc2 exporter", alt_roots)
         (out / "model.glb").write_bytes(data)
@@ -1235,6 +1260,10 @@ def export_tank(game_data: pathlib.Path, tank_id: int, nation: str, stem: str,
     except Exception as e:  # noqa: BLE001
         st["error"] = f"visual: {type(e).__name__}: {e}"
         return st
+    try:
+        st["track_damage_bytes"] = export_track_damage(res["model_sc2"], tex, mode, stem, out)
+    except Exception as e:  # noqa: BLE001
+        st["track_damage_error"] = f"{type(e).__name__}: {e}"
     if res["coll_sc2"].exists() and res["coll_scg"].exists():
         try:
             g2 = Glb()
@@ -1251,9 +1280,9 @@ def export_tank(game_data: pathlib.Path, tank_id: int, nation: str, stem: str,
 
 def _export_one(payload: tuple) -> dict:
     """ProcessPool 的模块级 worker（Windows spawn 下闭包不可 pickle，参数一律走可序列化值）。"""
-    game_data, tank_id, nation, stem, out_root, mode, max_tex = payload
+    game_data, tank_id, nation, stem, out_root, mode, max_tex, track_damage_only = payload
     return export_tank(pathlib.Path(game_data), tank_id, nation, stem,
-                       pathlib.Path(out_root), mode, max_tex)
+                       pathlib.Path(out_root), mode, max_tex, track_damage_only)
 
 
 def _write_status(path: pathlib.Path, state: dict) -> None:
@@ -1274,6 +1303,7 @@ def main() -> int:
     ap.add_argument("--all", action="store_true", help="导出 tank 表全部车辆")
     ap.add_argument("--texture-mode", choices=["semantic", "none"], default="semantic")
     ap.add_argument("--max-tex", type=int, default=0, help="贴图最长边上限（0=不缩放，保持客户端原始尺寸）")
+    ap.add_argument("--track-damage-only", action="store_true", help="只导出可选断带模型")
     ap.add_argument("--jobs", type=int, default=4)
     ap.add_argument("--list", action="store_true", help="只列出 tank_id → 模型名")
     args = ap.parse_args()
@@ -1314,10 +1344,7 @@ def main() -> int:
     print(f"客户端: {game_data}\n输出:   {args.out}（BlitzKit 缓存 data/cache/models/ 不受影响）"
           f"\n贴图口径: {args.texture_mode}  车辆数: {len(targets)}", flush=True)
 
-    def run(t):
-        return export_tank(game_data, t[0], t[1], t[2], args.out, args.texture_mode, args.max_tex)
-
-    payloads = [(str(game_data), tid, nat, stem, str(args.out), args.texture_mode, args.max_tex)
+    payloads = [(str(game_data), tid, nat, stem, str(args.out), args.texture_mode, args.max_tex, args.track_damage_only)
                 for tid, nat, stem in targets]
     with concurrent.futures.ProcessPoolExecutor(max_workers=args.jobs) as pool:
         for st in pool.map(_export_one, payloads):
@@ -1328,6 +1355,8 @@ def main() -> int:
             else:
                 state["done"] += 1
                 state["results"].append(st)
+                if st.get("track_damage_error"):
+                    print(f"[warn] {st['tank_id']} {st['stem']} track damage: {st['track_damage_error']}", flush=True)
             if (state["done"] + state["failed"]) % 25 == 0:
                 state["elapsed_sec"] = round(time.time() - started, 1)
                 _write_status(status, state)
