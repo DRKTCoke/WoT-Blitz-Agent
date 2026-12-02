@@ -638,7 +638,7 @@ class Extractor:
             "tank_type": tank_type,
             "hp": hp,
             "is_premium": bool(gold and not collectible),
-            "is_collector": bool(gold and collectible),
+            "is_collector": collectible,
             "speed_forward": ffloat(speed, "forward"),
             "speed_reverse": ffloat(speed, "backward"),
             "hull_traverse": 0.0,  # field27 与客户端非同量，不提取（比较时跳过）

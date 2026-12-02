@@ -110,6 +110,8 @@ plan(--strict)/apply_data_version 增量应用（详见 [index.md](index.md) 202
 
 研究模块优先读取车辆 XML 中最后一次给出的内联数值，缺值时才查该国共享组件。StuG III 的固定炮塔重量为 0 kg。T26E4 的开炮隐蔽系数在同一个炮定义中出现两次，两个导出链都读取末项。
 
+名册中的 `collectible` 标签确定收藏身份。A201_Jezevec 带有该标签，其最后一个价格条目为 0；保留收藏身份与生效价格两项独立事实。
+
 XI 的逐弹槽旁路按 `tanks[id].slots[]` 保存穿深和伤害加成。缓存构建器也可读取旧的直接数组；文件存在但记录形状损坏时会报告数据错误。
 
 **弹药列表的权威来源是共享炮定义**：`vehicles/{nation}/components/guns.xml`
