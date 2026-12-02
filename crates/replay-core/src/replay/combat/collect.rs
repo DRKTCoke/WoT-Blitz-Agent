@@ -476,7 +476,7 @@ pub fn collect_vehicle_loadout(packets: &[(u32, f32, &[u8])]) -> HashMap<u32, Ve
 /// 36 主炮 / 37 炮塔座圈 / 38 观察装置 / 39 车长 / 40 驾驶员 / 41 炮手 / 43 装填手；
 /// 其余（含缺失的 42）原样保留为 UNKNOWN，不猜。
 /// codeA → 状态：**乘员**（39/40/41/43）：10 震伤 / 22 治愈；**模块**：4 受损降效 /
-/// 5 致命失效 / 18 自动修复至受损 / 19 完全修复；其余 UNKNOWN。
+/// 5 致命失效 / 8 油箱起火（限组件 33）/ 18 自动修复至受损 / 19 完全修复；其余 UNKNOWN。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ModuleComponent {
@@ -500,6 +500,7 @@ pub enum ModuleComponent {
 pub enum ModuleState {
     DamagedDegraded,
     CriticalDisabled,
+    FuelTankIgnition,
     AutoRepairedToDamaged,
     FullRepairedClear,
     CrewShellShocked,
@@ -628,9 +629,9 @@ pub fn collect_module_damage_events(packets: &[(u32, f32, &[u8])]) -> Vec<Module
     out
 }
 
-/// A destroyed track's repair countdown sent by Avatar method 19, status code 7.
+/// A disabled module's repair countdown sent by Avatar method 19, status code 7.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
-pub struct TrackRepairProgress {
+pub struct ModuleRepairProgress {
     pub vehicle_eid: u32,
     pub component_code: u8,
     pub clock: f32,
@@ -638,7 +639,7 @@ pub struct TrackRepairProgress {
     pub remaining_s: f32,
 }
 
-pub fn collect_track_repair_progress(packets: &[(u32, f32, &[u8])]) -> Vec<TrackRepairProgress> {
+pub fn collect_module_repair_progress(packets: &[(u32, f32, &[u8])]) -> Vec<ModuleRepairProgress> {
     let mut out = Vec::new();
     for &(kind, clock, p) in packets {
         if kind != 8
@@ -646,7 +647,7 @@ pub fn collect_track_repair_progress(packets: &[(u32, f32, &[u8])]) -> Vec<Track
             || !clock.is_finite()
             || p[4..12] != [19, 0, 0, 0, 13, 0, 0, 0]
             || p[16] != 7
-            || !matches!(p[17], 34 | 35)
+            || !(31..=38).contains(&p[17])
             || p[18] > 100
             || p[19..21] != [0, 0]
         {
@@ -656,7 +657,7 @@ pub fn collect_track_repair_progress(packets: &[(u32, f32, &[u8])]) -> Vec<Track
         if !remaining_s.is_finite() || remaining_s < 0.0 {
             continue;
         }
-        out.push(TrackRepairProgress {
+        out.push(ModuleRepairProgress {
             vehicle_eid: u32::from_le_bytes([p[12], p[13], p[14], p[15]]),
             component_code: p[17],
             clock,
@@ -668,19 +669,26 @@ pub fn collect_track_repair_progress(packets: &[(u32, f32, &[u8])]) -> Vec<Track
     out
 }
 
-/// A public track failure followed by an observed automatic repair completion.
+/// A public failure followed by an observed repair to the operational damaged state.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
-pub struct TrackRepairEvent {
+pub struct ModuleRepairEvent {
     pub vehicle_eid: u32,
     pub component_code: u8,
     pub broken_at: f32,
     pub clock: f32,
+    #[serde(default = "auto_repair_state")]
+    pub state: ModuleState,
+
 }
 
-pub fn collect_track_repairs(
+fn auto_repair_state() -> ModuleState {
+    ModuleState::AutoRepairedToDamaged
+}
+
+pub fn collect_module_repairs(
     packets: &[(u32, f32, &[u8])],
     consumables: &[ConsumableTransition],
-) -> Vec<TrackRepairEvent> {
+) -> Vec<ModuleRepairEvent> {
     let mut clears = HashMap::<(u32, u32), u8>::new();
     let mut failure = HashMap::<(u32, u32, u8), u8>::new();
     let mut markers = Vec::new();
@@ -703,7 +711,7 @@ pub fn collect_track_repairs(
             continue;
         }
         let (marker, component) = (p[9], p[10]);
-        if !matches!(component, 34 | 35) {
+        if !matches!(component, 34 | 35 | 38) {
             continue;
         }
         match marker {
@@ -723,11 +731,15 @@ pub fn collect_track_repairs(
     for (clock, eid, component, marker) in markers {
         let tick = clock.to_bits();
         let key = (eid, component);
+        // The observation device's a4 and a0/prop9 lifecycle was closed independently.
+        // Track failures require both short markers and both state arrays to clear.
+        let observation_device = component == 38;
+        let clear_mask = if observation_device { 2 } else { 3 };
         if marker == 0xa4 {
-            if failure.get(&(eid, tick, component)) == Some(&3) {
+            if observation_device || failure.get(&(eid, tick, component)) == Some(&3) {
                 active.insert(key, clock);
             }
-        } else if clears.get(&(eid, tick)) == Some(&3) {
+        } else if clears.get(&(eid, tick)).is_some_and(|mask| mask & clear_mask == clear_mask) {
             // The same 0xa0 marker also occurs on new non-disabling hits. Require
             // the same-tick vehicle state clears and a matching earlier failure.
             if let Some(broken_at) = active.get(&key).copied().filter(|t| *t < clock) {
@@ -744,11 +756,12 @@ pub fn collect_track_repairs(
                 }) {
                     continue;
                 }
-                out.push(TrackRepairEvent {
+                out.push(ModuleRepairEvent {
                     vehicle_eid: eid,
                     component_code: component,
                     broken_at,
                     clock,
+                    state: ModuleState::AutoRepairedToDamaged,
                 });
             }
         }
@@ -757,7 +770,7 @@ pub fn collect_track_repairs(
 }
 
 #[cfg(test)]
-mod track_repair_tests {
+mod module_repair_tests {
     use super::*;
 
     fn marker(eid: u32, code: u8, component: u8) -> Vec<u8> {
@@ -781,23 +794,35 @@ mod track_repair_tests {
         let packet = [
             2, 0, 0, 0, 19, 0, 0, 0, 13, 0, 0, 0, 1, 0, 0, 0, 7, 34, 23, 0, 0, 0, 0, 80, 64,
         ];
-        let mut other_device = packet;
-        other_device[17] = 37;
+        let mut turret = packet;
+        turret[17] = 37;
+        let mut crew = packet;
+        crew[17] = 40;
         let mut invalid_timer = packet;
         invalid_timer[21..25].copy_from_slice(&f32::NAN.to_le_bytes());
         assert_eq!(
-            collect_track_repair_progress(&[
-                (8, 12.0, &other_device),
+            collect_module_repair_progress(&[
+                (8, 12.0, &turret),
+                (8, 12.5, &crew),
                 (8, 13.0, &invalid_timer),
                 (8, 14.0, &packet),
             ]),
-            [TrackRepairProgress {
-                vehicle_eid: 1,
-                component_code: 34,
-                clock: 14.0,
-                progress_pct: 23,
-                remaining_s: 3.25,
-            }]
+            [
+                ModuleRepairProgress {
+                    vehicle_eid: 1,
+                    component_code: 37,
+                    clock: 12.0,
+                    progress_pct: 23,
+                    remaining_s: 3.25,
+                },
+                ModuleRepairProgress {
+                    vehicle_eid: 1,
+                    component_code: 34,
+                    clock: 14.0,
+                    progress_pct: 23,
+                    remaining_s: 3.25,
+                },
+            ]
         );
     }
 
@@ -823,12 +848,40 @@ mod track_repair_tests {
             .map(|(k, t, p)| (*k, *t, p.as_slice()))
             .collect();
         assert_eq!(
-            collect_track_repairs(&raw, &[]),
-            [TrackRepairEvent {
+            collect_module_repairs(&raw, &[]),
+            [ModuleRepairEvent {
                 vehicle_eid: 1,
                 component_code: 34,
                 broken_at: 92.78,
                 clock: 96.99,
+                state: ModuleState::AutoRepairedToDamaged,
+            }]
+        );
+    }
+
+    #[test]
+    fn decodes_observation_device_completion_with_its_confirmed_signature() {
+        let packets = [
+            (32, 76.28, marker(1, 0xa4, 38)),
+            (32, 77.00, marker(1, 0xa0, 38)),
+            (7, 81.27, clear(1, 9)),
+            (32, 81.27, marker(1, 0xa0, 38)),
+            (32, 90.0, marker(1, 0xa4, 31)),
+            (7, 96.0, clear(1, 9)),
+            (32, 96.0, marker(1, 0xa0, 31)),
+        ];
+        let raw: Vec<_> = packets
+            .iter()
+            .map(|(k, t, p)| (*k, *t, p.as_slice()))
+            .collect();
+        assert_eq!(
+            collect_module_repairs(&raw, &[]),
+            [ModuleRepairEvent {
+                vehicle_eid: 1,
+                component_code: 38,
+                broken_at: 76.28,
+                clock: 81.27,
+                state: ModuleState::AutoRepairedToDamaged,
             }]
         );
     }
@@ -860,6 +913,7 @@ pub fn collect_module_crew_states(packets: &[(u32, f32, &[u8])]) -> Vec<ModuleCr
             match state_code {
                 4 => ModuleState::DamagedDegraded,
                 5 => ModuleState::CriticalDisabled,
+                8 if component == ModuleComponent::FuelTank => ModuleState::FuelTankIgnition,
                 18 => ModuleState::AutoRepairedToDamaged,
                 19 => ModuleState::FullRepairedClear,
                 _ => ModuleState::Unknown,
