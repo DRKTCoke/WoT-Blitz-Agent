@@ -106,6 +106,9 @@ BZT 战斗日志逐条对应）。域外值不生成标签（保留原始 `cell`
 单独的 `a0` 也会出现于新受损命中，只发布匹配同侧断带和清空证据的事件。
 公开随机战样本中，同族信号与 method16 的状态 18 同钟。
 产物保留 `vehicle_eid`、`component_code`、`broken_at` 和完成 `clock`。
+`track_repair_progress` 另保留 Avatar method19 状态码 7 的同侧实录倒计时，
+包括 `vehicle_eid`、`component_code`、`clock`、`progress_pct` 和 `remaining_s`。
+录制端无对应进度通知时数组缺省。
 
 ### 2.2 method38 组件 token → 逐模块损伤（`module_damage_events`）
 

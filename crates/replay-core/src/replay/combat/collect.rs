@@ -628,6 +628,46 @@ pub fn collect_module_damage_events(packets: &[(u32, f32, &[u8])]) -> Vec<Module
     out
 }
 
+/// A destroyed track's repair countdown sent by Avatar method 19, status code 7.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+pub struct TrackRepairProgress {
+    pub vehicle_eid: u32,
+    pub component_code: u8,
+    pub clock: f32,
+    pub progress_pct: u8,
+    pub remaining_s: f32,
+}
+
+pub fn collect_track_repair_progress(packets: &[(u32, f32, &[u8])]) -> Vec<TrackRepairProgress> {
+    let mut out = Vec::new();
+    for &(kind, clock, p) in packets {
+        if kind != 8
+            || p.len() != 25
+            || !clock.is_finite()
+            || p[4..12] != [19, 0, 0, 0, 13, 0, 0, 0]
+            || p[16] != 7
+            || !matches!(p[17], 34 | 35)
+            || p[18] > 100
+            || p[19..21] != [0, 0]
+        {
+            continue;
+        }
+        let remaining_s = f32::from_le_bytes([p[21], p[22], p[23], p[24]]);
+        if !remaining_s.is_finite() || remaining_s < 0.0 {
+            continue;
+        }
+        out.push(TrackRepairProgress {
+            vehicle_eid: u32::from_le_bytes([p[12], p[13], p[14], p[15]]),
+            component_code: p[17],
+            clock,
+            progress_pct: p[18],
+            remaining_s,
+        });
+    }
+    out.sort_by(|a, b| a.clock.total_cmp(&b.clock));
+    out
+}
+
 /// A public track failure followed by an observed automatic repair completion.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
 pub struct TrackRepairEvent {
@@ -734,6 +774,31 @@ mod track_repair_tests {
             &[property, 0, 0, 0, 1, 0, 0, 0, 0],
         ]
         .concat()
+    }
+
+    #[test]
+    fn parses_the_track_countdown_from_method_19() {
+        let packet = [
+            2, 0, 0, 0, 19, 0, 0, 0, 13, 0, 0, 0, 1, 0, 0, 0, 7, 34, 23, 0, 0, 0, 0, 80, 64,
+        ];
+        let mut other_device = packet;
+        other_device[17] = 37;
+        let mut invalid_timer = packet;
+        invalid_timer[21..25].copy_from_slice(&f32::NAN.to_le_bytes());
+        assert_eq!(
+            collect_track_repair_progress(&[
+                (8, 12.0, &other_device),
+                (8, 13.0, &invalid_timer),
+                (8, 14.0, &packet),
+            ]),
+            [TrackRepairProgress {
+                vehicle_eid: 1,
+                component_code: 34,
+                clock: 14.0,
+                progress_pct: 23,
+                remaining_s: 3.25,
+            }]
+        );
     }
 
     #[test]

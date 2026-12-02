@@ -787,6 +787,9 @@ pub struct PlaybackData {
     /// Confirmed public track auto-repair completions and their corresponding failure.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub track_repair_events: Vec<combat::TrackRepairEvent>,
+    /// Recorded countdown samples for each destroyed track (Avatar method 19).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub track_repair_progress: Vec<combat::TrackRepairProgress>,
     /// 逐次掉血事件（method1 血量链；含攻击者/原因/掉血量）——战斗日志的 damage 类，
     /// 与 blitzinfo 的 ev-damage 同语义。契约 additive：消费方忽略未知键。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1138,6 +1141,7 @@ pub fn attach_packet_evidence(data: &mut PlaybackData, packets: &[(u32, f32, &[u
             ..ev
         })
         .collect();
+    data.track_repair_progress = combat::collect_track_repair_progress(packets);
     data.markers = crate::replay::combat::collect_battle_markers(packets)
         .into_iter()
         .map(|mut ev| {
@@ -1487,6 +1491,7 @@ pub fn from_model(
         chat_events: Vec::new(), // 原始包证据：attach_packet_evidence 回填
         module_damage_events: Vec::new(),
         track_repair_events: Vec::new(),
+        track_repair_progress: Vec::new(),
         damage_events: damage_events(model),
         markers: Vec::new(), // 原始包证据：attach_packet_evidence 回填
         supremacy_bases: model
