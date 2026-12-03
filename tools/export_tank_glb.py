@@ -1430,7 +1430,7 @@ def export_visual(sc2_path: pathlib.Path, glb: Glb, tex: TexStore, mode: str, st
         # 它们仍按 RenderObject 的 lodIndex=-1 / switchIndex=-1 通配批次规则输出。
         # 少数游离对象（Object117 / polySurface2）、动画骨持有节点（hull_anim_bore）与
         # 引用的子场景（EagleSpirit2.sc2）都没有，BlitzKit 产物同样不含。
-render_node = name in TRACK_DAMAGE_NODES if track_damage else not _excluded(name)
+        render_node = name in TRACK_DAMAGE_NODES if track_damage else not _excluded(name)
         if rc and render_node and (not require_lod_component or comps.get("LodComponent") is not None):
             ro = rc.get("rc.renderObj") or {}
             batches = ro.get("ro.batches") or {}
