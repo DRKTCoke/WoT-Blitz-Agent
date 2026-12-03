@@ -275,11 +275,49 @@ def source_transition(tmp: pathlib.Path) -> None:
     assert (images / name).read_bytes() == approved
 
 
+def base_destructibles_install(tmp: pathlib.Path) -> None:
+    """类型库重导晚于 _materialize_map 时，base key 的实例表必须补落盘。
+
+    2026-11-26 11.22 发布回归：变体目录拿到新 destructibles，base key 却沿用旧
+    pack 内容（碰撞体改名/类型/耐久全部漏在 base）。这里锁住补写步骤本身。
+    """
+    from data_version_handlers import _install_base_destructibles
+
+    out = tmp / "pack_destr"
+    cache = tmp / "work_maps"
+    for key in ("karelia", "rudniki", "neptune"):
+        (out / "map" / key).mkdir(parents=True)
+        (out / "map" / key / "destructibles.json").write_text(
+            json.dumps({"instances": [{"id": 1, "name": "invisiblewall.sc2"}]}),
+            encoding="utf-8")
+    for key in ("karelia", "rudniki"):
+        (cache / key).mkdir(parents=True)
+        (cache / key / "destructibles.json").write_text(
+            json.dumps({"instances": [{"id": 1, "name": "CollisionVolume"}]}),
+            encoding="utf-8")
+    report: dict[str, int] = {}
+    _install_base_destructibles(out, {"karelia": "karelia", "rudniki": "rudniki",
+                                      "neptune": "neptune"},
+                                {"karelia", "rudniki", "neptune", "canal"}, cache, report)
+    assert report.get("updated") == 2, report
+    for key in ("karelia", "rudniki"):
+        doc = json.loads((out / "map" / key / "destructibles.json").read_text(encoding="utf-8"))
+        assert doc["instances"][0]["name"] == "CollisionVolume", key
+    neptune = json.loads(
+        (out / "map" / "neptune" / "destructibles.json").read_text(encoding="utf-8"))
+    assert neptune["instances"][0]["name"] == "invisiblewall.sc2", "无新产物不得清空 base"
+    # 同样内容重跑 → reused（不重写，保住硬链接语义）。
+    report = {}
+    _install_base_destructibles(out, {"karelia": "karelia"}, {"karelia"}, cache, report)
+    assert report.get("reused") == 1, report
+
+
 def main() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         tmp = pathlib.Path(tmp)
         clone_keeps_nested_metadata(tmp)
         incremental_overlay(tmp)
+        base_destructibles_install(tmp)
         reviewed_covers(tmp)
         source_transition(tmp)
         dry_run_and_fail_closed(tmp)

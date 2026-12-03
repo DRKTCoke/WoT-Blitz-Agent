@@ -1,10 +1,96 @@
 # 文档索引
 
+2026-12-03 修复外观导出与主线履带损伤导出合并时的缩进回归。坦克渲染节点选择继续按原有的履带损伤节点与普通外观过滤条件执行，挂件、车库、地图导出及版本比对通过目标单测。Python CI 增加外观导出契约所需的 PyYAML。
+
+2026-12-03 装甲查看器修正百变魔术箱的初始骨骼姿势和弹簧反光。按客户端档案初始化收起姿势，每次只弹出当前事件对应的道具。魂引者拖尾修正贴图朝向、滚动与顶点色精度。影响 11.22.0 本地挂件包和 WotbTools 渲染。 [百变魔术箱](game-data-sources.md#百变魔术箱) · [魂引者条带](game-data-sources.md#魂引者条带)
+
+2026-12-03 装甲查看器恢复魂引者的常驻、击毁及车库三类条带。条带保持源骨骼或实体位置、尾迹寿命、首尾渐隐和深度软化。影响 11.22.0 本地挂件包和 WotbTools 粒子渲染。 [客户端条带和软化](game-data-sources.md#魂引者条带)
+
+2026-12-03 装甲查看器接入评级指示器无联赛的四层顶点变形、雪人 Tanky 切换头部后的粒子归属，以及 Blitz mau5 受击时的两层网格灯效。影响 11.22.0 本地挂件测试包和 WotbTools 网格粒子渲染。 [实现与逐场景核查](game-data-sources.md#挂件运行时扩展)
+
+2026-12-03 装甲查看器恢复超立方体击毁形态的 4 秒复位、评级指示器的主投影和段位盾牌动作、火焰鱼叉的原始火焰朝向与外力。共用网格粒子材质补接魂引者击毁黑环，共用父级轨迹补接聚宝盆三叶草。按 11.22.0 客户端归档重导全部挂件。 [挂件运行时和剩余缺口](game-data-sources.md#挂件运行时扩展)
+
+2026-12-03 装甲查看器恢复表情符号灯的序列帧速度曲线、车库展示循环和战斗旋转动作。魂引者按客户端选择车库主体和战斗提灯，修正粒子预热、灯烟尺寸和灯芯流图。影响 11.22.0 本地测试数据集的两个挂件。 [源场景和覆盖缺口](game-data-sources.md#表情符号灯与魂引者)
+
+2026-12-03 装甲查看器按挂件源场景的动作目标与延时导出事件预览，并恢复速率粒子的发射向量和短时网格粒子轨迹。覆盖 11.22.0 的 56 套挂件及全部 9,579 个逐车配对，并提供表情符号灯、雪炮、MG 08、聚宝盆等挂件的本地验证入口。部分原生材质与场景脚本仍需接入。 [挂件事件与运动网格](game-data-sources.md#挂件事件与运动网格)
+
+2026-12-03 装甲查看器补接激光炮的长阶跃光效、Blitz mau5 的眼口与闪电底光、雪人 Tanky 的帽子光、魂引者提灯和评级指示器的可预览入口，以及聚宝盆的短时火星。结合 11.22.0 客户端的 SC2、SCG、遮罩图集及动作组检查。 [挂件覆盖与缺口](game-data-sources.md#其余挂件粒子覆盖)
+
+2026-12-03 装甲查看器修正特斯拉炮固定方向粒子的朝向、枢轴和透明排序。`Laser_Ready_battle` 的 Z 轴精灵改按原生顶点沿炮身绘制。五个本地状态 GLB 保留渲染几何与图集，只新增发射器排序原点。 [原生精灵顶点与排序](game-data-sources.md#特斯拉炮固定精灵方向)
+
+2026-12-03 特斯拉炮的四个战斗预览各接入 20 个原生网格粒子层，包括炮身光柱、炮口球体和周围电极的发光。装甲查看器在无车库时默认战斗待机，选中车库时默认车库状态，并保留手动切换。改动覆盖本地 11.22.0 测试数据和 WotbTools 装甲查看器。 [网格与状态契约](game-data-sources.md#特斯拉炮网格粒子)
+
+2026-12-03 装甲查看器无车库展台使用主车库的独立环境图。特斯拉炮的六个骨骼粒子发射器按客户端 UID 绑定，影响四个战斗预览状态。 [环境图](tank-garage-client-re.md#车库光照) · [挂点契约](game-data-sources.md#挂件粒子骨骼挂点)
+
+2026-12-03 修复装甲查看器特斯拉炮的黑框与电弧融合区间。GL 使用现有主题底色完成不透明合成，五个特斯拉炮 GLB 携带客户端作者值 `[0, 1]`。原始图集和几何二进制逐字节一致。 [合成与验证](game-data-sources.md#挂件粒子合成)
+
+2026-12-03 装甲查看器接入挂件软粒子的场景深度衰减，并恢复无车库展台对地面方向环境光的衰减。11.22.0 本地候选有 175 个固定精灵平面和 8 个速率发射层使用软粒子。特斯拉炮的四个相应战斗预览各有 34 个软粒子平面。 [挂件数据契约](game-data-sources.md#挂件软粒子) · [展台光照](tank-garage-client-re.md#车库光照)
+
 > 全部 Markdown 文档的定位与当前状态。入口永远是根目录 [README](../README.md)。
 > 本页只承载**当前状态与结论**；推导过程与历史记录见 git 历史。
 
 ## 使用文档（随项目演进，保持最新）
 
+- 本地装甲预览资源服务（2026-12-02）。Windows 拒绝打开 `garage/index.json` 时，未处理的读取错误曾使整个本地资产服务退出。现在缺失文件返回 404，权限错误返回 403，其他读取错误返回 500。后续请求仍可读取其他资产。此修复影响本机预览服务。[本地资产伺服](game-data-sources.md#本地资产伺服)
+- 装甲查看器默认车库预览（2026-12-02）。支持车库资源的数据集按 `garage/index.json` 的 `default` 进入车库。可用「车库」按钮切换场景，或选「无」回到中性展台。切换时继续显示当前涂装和挂件。影响 WotbTools 装甲查看器，Android 工作区版本 5.11.0。[车库与展台照明](tank-garage-client-re.md#车库光照)
+- 装甲查看器展台的涂装颜色（2026-12-02）。「缤纷」的 DDS 保留红色和灰白底色，零粗糙度的金属区域在无车库的展台上曾映出默认车库天空和墙面的蓝金色。展台使用均匀白色参考环境并对环境光补偿曝光，保留方向光自阴影。启用车库时使用该车库的探针。影响 WotbTools 装甲查看器和在其中预览的外观，Android 工作区版本 5.11.0。[车库与展台照明](tank-garage-client-re.md#车库光照)
+- 装甲查看器挂件透明混合与「缤纷」反射（2026-12-02）。挂件粒子按客户端 `blending.slh` 保留混合因子，重新接入「魂引者」3 层 RGB 加色粒子。节日加特林、探照灯、立方体挂件和无人机的原生透明材质写为 glTF `BLEND`。WotbTools 导入「缤纷」的原底色、法线、粗糙度和金属度，并按客户端极致档公式把涂装反射方向限制在几何法线的正半球。影响装甲查看器和本地 `11.22.0-cosmetic-blend` 数据集，Android 工作区版本 5.11.0。[导出与取证](game-data-sources.md#挂件混合与涂装反射)
+- 特斯拉炮修正电弧三轴旋转、透明度曲线和粒子动作次数（2026-12-02）。以 11.22.0 的精灵顶点和曲线运算为依据，重新导出本地 6 个状态。[特斯拉炮状态预览](game-data-sources.md#特斯拉炮状态预览与车体阴影)
+- 特斯拉炮补回车库电弧和战斗光晕（2026-12-02）。以客户端的图集起始帧、Fresnel 和三次尺寸曲线导出固定精灵，车库 13 面，战斗待机与三种击毁事件各 159 面。更新仅用于本地挂件测试数据。[挂件状态与阴影](game-data-sources.md#特斯拉炮状态预览与车体阴影)
+- 装甲查看器车库相机（2026-12-02）。默认无车库。选中车库后使用客户端普通车库的视野角缩放和椭圆轨道，最远水平半径 12.09 米。关闭车库恢复装甲相机。[车库相机](game-data-sources.md#装甲查看器车库相机)
+- 特斯拉炮状态与装甲查看器自阴影（2026-12-02）。特斯拉炮按原始动作分别打包车库、战斗待机、击毁敌车、击毁弹药架、撞毁敌车和自身被击毁六种预览。击毁动画按作者声明播放一次，战斗基础动作循环。车库灯光在转换前使用场景锚点，方向光阴影相机随之对准坦克。IS-4 浏览器门禁对比了炮管参与和退出阴影贴图时的车体受光。[挂件状态与阴影](game-data-sources.md#特斯拉炮状态预览与车体阴影)
+- 「夜之翼」与「特斯拉炮」的装甲查看器预览（2026-12-02）。按导出的蒙皮实体保留动画绑定，使三个同名 `MaxScene` 各有 15 条轨道。特斯拉炮按 SC2 的 `TankIsShownInNewScreen` 选择车库粒子分支，保留 7.267 秒启动延时和两层受支持的光晕。战斗粒子和浏览器尚未支持的电弧混合保存在原始资源索引中。[挂件预览契约](game-data-sources.md#挂件动画与车库粒子预览)
+- 挂件粒子层接入装甲查看器（2026-12-02）。特斯拉炮 144 层固定精灵（`ambientSprites`）与火焰鱼叉/魂引者等 20 层发射粒子（`ambientParticles`）进入本地 `11.22.0` 数据；导出器在源层没有 `sizeOverLife3ds` 时把 `sizeOverLife` 写成曲线键列表（旧输出是裸 `[0,1]`，被运行时校验整层拒绝，火焰鱼叉因此只有模型没有粒子）。当前 20/20 粒子条目通过运行时同款校验；特斯拉炮实测每帧绘制 `187 → 334`（+144 精灵 + 3 模型批次）。mesh/superEmitter/粒子条带仍不在共享 `ambientParticles` shader 范围内（特斯拉炮 44 层、雪人 5 层未支持）。本地 `11.22.0` attachments 为 1,052 件 / 242,176,396 字节（`index.json` `sha256:5f61d2ef…`、`inventory.json` `sha256:60fdc703…`），release `20261202-particle-fix`、content digest `sha256:21fa8b1e…`、`verify --full` PASS；`11.22.0-native-bind` release `20261202-native-bind-particles-fix`、content digest `sha256:65318e98…`、`verify --full` PASS。[粒子导出契约](game-data-sources.md#56c-场景常驻粒子--挂件动效--涂装相位数据2026-11-30)
+- 「魂引者」骨骼姿态修复（2026-12-02）。挂件通用导出正确读取 DAVA 关节矩阵，修正旋转矩阵转四元数的比例，并使用客户端的逆绑定矩阵。「魂引者」主体和提灯各 96 根骨骼，在绑定姿态和 DVAF 首帧与客户端蒙皮公式的矩阵元素误差均小于 `2e-7`。补修的权重归一使主体 3 个批次与提灯 1 个批次全部进入蒙皮（原 0.961–1.0000001 的量化偏差被当成畸形权重而回退成静止网格）；本地 `11.22.0-native-bind` 重导 75 个挂件 GLB，release `20261202-native-bind-skinfix`、content digest `sha256:5e50aef0…`、`verify --full` PASS（当前数据集已并入粒子批次 `20261202-native-bind-particles-fix`、`sha256:65318e98…`）。[挂件蒙皮契约](game-data-sources.md#挂件蒙皮矩阵)
+- 装甲查看器阴影（2026-12-02）。默认车库太阳在坦克周围建立 2048² 正交阴影相机，坦克/涂装/挂件投射并接收方向光阴影；未加载车库时用透明 `ShadowMaterial` 接影面只显示落影，已加载车库则使用其自身地面。`tankShadows` 回归覆盖阴影相机范围与接影面属性。[Android 5.11.0](https://github.com/A158Coke/WotbTools/blob/main/docs/android/releases/5.11.0.md)
+- 装甲查看器挂件与传奇涂装动效（2026-12-02）。本地 `11.22.0-cosmetic-motion` 支持活动场景中的 DVAF 骨骼轨道、UV 滚动、固定精灵与发射粒子。「魂引者」恢复 257 个可加载配对。传奇涂装共有 127 个预设带可播放动效。游戏事件触发、粒子条带和嵌套发射器仍需要各自的客户端运行时语义。[效果资产](game-data-sources.md#全量挂件效果资源)
+- 「缤纷」图案缩小与传统材质（2026-12-02）。四张源图的九级 mipmap 全部逐像素匹配客户端 DDS。动画涂装统一使用其明确声明的 DDS mip 链。传统材质继续播放亮度脉冲，并按客户端着色器排除 PBR 专用的投影法线与粗糙度／金属度。[图案 mipmap](tank-camouflage-client-re.md#动态投影图案的原始-mipmap)
+- 11.22.0 全量挂件效果导出（2026-12-02）。56 套挂件的 75 个部件场景新增 `attachments/effects/index.json`，保留 80 份 DVAF 动画、151 个粒子组件、734 个精灵图帧、状态脚本及骨骼/网格绑定。「节日魔法」的三种形态和两份动画均在导出目录中。73 个原静态 GLB 与当前本地基线逐字节一致。全包清单已通过 SHA-256 校验。[挂件效果资产契约](game-data-sources.md#全量挂件效果资源)
+- 涂装卡片背景与「节日魔法」检查（2026-12-02）。`aniMask` 把色图的 alpha 用作动画强度，WotbTools 对没有原生卡图的这类涂装使用独立 RGB 预览。「节日魔法」的运行时主体由 `Added → Random → ActivateState` 启用；旧静态挂件导出按 `activeState=-1` 裁掉主体、只保留一层光效，现由 state-0/1/2 GLB + `variants` 修复（见下条）。[卡片来源与 alpha](tank-camouflage-client-re.md#图卡预览) · [挂件动效](game-data-sources.md#56c-场景常驻粒子--挂件动效--涂装相位数据2026-11-30)
+- 节日魔法三形态接入本地装甲查看器（2026-12-02）。`set_dreams_ny24` 的状态脚本已导出为 state-0/1/2 三个 GLB（Star/SnowFlake/Tree），每个含挂件主体、两层加色光效网格、7 轨 DVAF 动画（11 s，loopStart 3 s）及 `wotbTextureScroll`/`angleBlend` 材质参数；`attachments/index.json` 为同一挂载点写 `variants`，查看器每次为整个挂件选一个形态（同一挂件的多个挂点共享同一 state，不会混出两种形态），播放 GLB 动画，并把 `additiveTint` 材质切成 `SrcAlpha+One` 无光照 halo。本地 `11.22.0` 测试数据集已换成该批 1,052 件 attachments（holiday 批次 216,301,016 字节，release `20261202-holiday-attachments`、content digest `sha256:3a41c1be…`；当前含粒子批次 242,176,396 字节，release `20261202-particle-fix`、content digest `sha256:21fa8b1e…`，两者均 `verify --full` PASS）；`set_ghost` / `set_rating_power_holo` 等挂件现由粒子层渲染，mesh/superEmitter 层仍未支持。[效果资产](game-data-sources.md#全量挂件效果资源)
+- 装甲查看器 PBR 涂装脉冲（2026-12-02）。WotbTools 按客户端 `pbr-fp.sl:502` 在底色线性混合后、光照前限制 RGB，避免「蝴蝶效应」和「缤纷」的脉冲把超出范围的颜色带进高光和环境反射。改动覆盖 PBR 投影涂装，由着色器组装回归验证。[PBR 投影着色](tank-camouflage-client-re.md#投影材质扩展2026-12-01)
+
+- 通用涂装图案比例修正（2026-12-01）。客户端 `pbr-vp.sl` 260 先乘车辆材质的 `decalTileCoordScale`，再应用 `tiledDecalTextureTransform`；现代坦克的 `NMaterial` 配置里该属性为 `(5,5)`（缺省时着色器取 `(1,1)`），它与涂装自身的 `scale`（如 `steppe_taiga` 的 `0.490272`）以及坦克参数 `textureTransform` 的逐部件 `scale`（现代坦克多为 `1.1–1.5`，IS-4 为 `1.4`）分量相乘。查看器此前只用了涂装 `scale`，后来又漏掉逐部件因子，图案仍比客户端大约 1.4 倍并因纹理拉伸显得模糊（缤纷 `0.514493 × 5 × 1.4 ≈ 3.60`）。导出器现在在每个 `camouflage/vehicles/<tank>.json` 的材质绑定中写入 `decalTileCoordScale`（11.22 的 742 辆车、53,936 条绑定，其中 30,356 条非 1），并在车辆级写入逐部件 `textureTransform`（本地数据集 437 辆车、2,401 个部件，`enabled:false` 按恒等处理）；查看器按 `lookScale × materialScale × partScale` 采样。已 stamp 的 `11.22.0-full` 尚未重新打包这些字段，前端对旧包保持 `(1,1)` 回落；本次只更新本地测试数据集 `release/test-data`。[投影 UV 变换](tank-camouflage-client-re.md#投影材质扩展2026-12-01)
+- 装甲查看器车库光照与贴图精度（2026-12-01）。五座车库按客户端 `cubemap-mipmap-copy-fp.sl` 的 IBL 响应重导：环境立方图先转等距柱状，再烘入 `pow(SRGBToLinear(cube), environmentGamma) * saturate(N.z + environmentGroundFactor*2)`，环境倍率仍由运行时线性相乘。索引新增每个场景的 `lighting`（方向、颜色、强度、阴影范围、倍率、gamma、地面因子）与独立 `environment.webp`；展台不再使用 650 聚光灯与补光，改用默认车库 `hangar_main_2022` 的太阳（强度 7、颜色 1/0.875/0.742），并按客户端太阳强度归一曝光（`3/7≈0.428`）。三条贴图链路（坦克 GLB、涂装/挂件 GLB、车库）均以 `max_dim=0` 保留源 mip 0 分辨率；共享涂装纹样源尺寸只有 1,586×256² 与 113×512²，传奇皮肤纹理 356/391 为 2048²，没有可用的更高精度变体。新导出 `release/garage-11220-ibl-response-v2` 17 件 / 404,025,275 字节；本地测试数据集 `release/test-data`（`data=11.22.0`）未 stamp、未发布。[车库光照与纹理字段](tank-garage-client-re.md#车库光照)
+- 装甲查看器涂装全量与图卡尺寸（2026-12-01）。Legend 涂装此前 373/441 可预览；根因是同一实体多个 `SlotComponent` 被 typename 聚合只剩最后一个（59 项），加上 `Low` 质量包装、`_mask`/模板槽位回退、FX-only 场景与缺失槽位处理。现 **441/441 预设全部导出**，全量 17,669 件 / 23,966,844,196 字节，运行时 5,634 件 / 9,763,492,560 字节。原生卡图从 256² 画布裁到内容框（181/149/145），选择器不再比纹样预览小一圈；`icons.json` 记录 `sourceSize/crop`。击穿概率视图不再隐藏涂装：皮肤正常渲染，热力图改用透明叠加，应用涂装后不会再看到原始模型；碰撞厚度视图仍按基础装甲材质。投影涂装的脉冲此前从未推进着色器 `uTime`（`paint.show` 没传时间），现每帧传入挂钟，动画真正播放。投影材质扩展同日补齐：DXT5nm 法线（RG 重建 Z）、RM（R=粗糙度/G=金属度）、`decalTileColor`/`albedoFlatColor` 色调、`decalTile*` 居中 UV 变换与 `emission`；330 个带 `general.decalTileRotation` 的涂装不再按未实现提示，`spreading` 按完成态呈现。旧纹样 + PBR 遮罩的组合纹理未逐字节复刻，但以 `texture` 作 decal albedo、alpha 与车辆遮罩计算覆盖率，外观可完整预览（227 个投影涂装在 369 辆现代车上走此路径）。 同日修正通用涂装遮罩：车辆遮罩必须按基础 UV 采样（`lit-materials-fp.sl` 288；PBR decal 分支同一基础 UV），只有 decal 图案用 `varTexCoord0.zw`；此前遮罩跟着 `scale≈0.5` 被裁到一角再拉伸，通用/common 涂装与带旋转的 anicamo 会出现在错误车体面板。遮罩修正最终为“门禁 + 分路径覆盖”：客户端 `0x8652b5` 要求材质声明 `decalmask`，履带/部分 style 件缺失该属性而跳过；PBR 材质覆盖率取 `maskMap.r`（`pbr-fp.sl` 306–308），legacy 取 `decalmask`（`lit-materials-fp.sl` 288）。此前两版分别错在：只用 `maskMap` 时把履带（`maskMap.r` 全 255）涂上色；只用 `decalmask.A` 时把负重轮（`decalmask.A≈0.29`，`maskMap.R≈0`）涂上色。`decalmask` 的 PVR3 容器有 RGB（`0x80000006C`，遮罩在 R=G=B）与 alpha-only（`0x800000061`，遮罩在 A）两种布局；此前两者都记成 R，alpha-only 遮罩读出恒 255；现按像素格式取 `R`/`A`（未知格式 fail-closed），本地数据集 218 辆车 / 15,284 条绑定 / 221 张遮罩从 R 改为 A。动画 shader 缓存同日修正：脉冲常量改为 `wotbCamoPulseA/B` uniform，`customProgramCacheKey` 纳入 `aniMask`，避免同车两款动画涂装（缤纷 / `anim_rating_battles_2022`）复用错误 program；回归覆盖“同 key 不同 uniform”与“aniMask 分支不同 key”。`albedoFlatColor` 也改为乘到车辆底色（`flatColor`/`baseColorFactor`），不再误乘 decal 层。投影法线保留坦克底色法线并在切线空间按客户端 UDN 混合（此前绑定涂装法线时清掉了底色法线，遮罩部分覆盖处只剩几何法线）。共享图案源最高 512×512（1,586 个 256² + 113 个 512²），客户端没有更高精度变体；2048² 只存在于 356/391 个传奇皮肤 `*_skin*_BC`。本地候选 `11.22.0-20261130-viewer10-camo-all`（14,304 件 / 14,768,365,840 字节，digest `sha256:be2e36fb…`，verify PASS，未发布）。[全量导出与图卡](tank-camouflage-client-re.md#1122-全量导出)
+- 挂件全量再导出与无人机修复（2026-12-01）。`set_defender` 的 `Shadow` 材质引用 PC 包不存在的 `images/Shadow_BC`，旧导出整件失败；导出器新增 `skip_missing_base`，丢弃缺少 albedo 的批次（这里只有阴影平面），保留无人机本体。挂件包变为 73 GLB / 9,012 个可预览配对 / 567 条诊断（原 72 / 8,759 / 820），`attachments/index.json` SHA-256 `db1c8a5b…`。`set_ghost` 与 `set_rating_power_holo` 仍是纯粒子/网格特效集，无静态几何，按 fail-closed 保留诊断（542 条），需挂件粒子渲染器后才能显示。新本地候选 `11.22.0-full`（release `11.22.0-20261201-viewer10-full`，14,307 件 / 14,770.0 MB，digest `sha256:84d89b57…`，verify --full PASS，未发布），同时重导 19217 / 20497 模型并补齐恒等相位，`phase.json` 覆盖 742/742；原 `11.22.0` 保持原样以维持已 stamp 元数据。[挂件动效与配对](tank-camouflage-client-re.md#挂件动效)
+- 3D 回放同目标指令卡去重叠（2026-11-30）。多人同时要求攻击/撤退同一目标时，目标上方的单行来源卡按目标 eid 与生效顺序逐张向上错开（第 2 张起每张再上移 22 px），不再互相叠字；0x2e 战场标记与 0x2f `attack_enemy` 两条来源混排时同样计数，不同目标各自从 0 起。影响 WotbTools 3D 回放标记层，Android 工作区版本 5.11.0。
+- 3D 回放构图与录像者瞄准环（2026-11-30）。回放相机构图把主点向上移视口高度的 1/6（不封顶、按比例），旋转中心投影落在视口高度约 2/3 处（自顶部；自底部约 1/3），上方留出天空、中景与页面 HUD、下方约 1/3 为前景地面；水面平面反射相机同步 `camera.view`，倒影与主画面同一构图。录像者视角直接复用已有绿色瞄准环表示装填进度，数据复用标签/HUD 装填条的同一 `ShellState` 解析器（`state === 'loading'` 取最大 `progress`，即下一发可用进度），不新增第二道环；无装填中弹种时恢复完整圆环。影响 WotbTools 3D 回放相机与录像者视角，Android 工作区版本 5.11.0。
+- 3D 回放坦克光影接入地图太阳（2026-11-30）。高清/极致启用单级太阳阴影（2048²、PCFSoft、64/84 m 跟焦框），方向沿用 `lighting.json` 的太阳；场景与地形投射、坦克接收，坦克落影由默认开启的接地/轮廓系统跟随同一太阳。地图表面继续使用烘焙光照图，不二次采样动态阴影。影响 WotbTools 3D 回放渲染，Android 工作区版本 5.11.0。
+- 地图预览免登录与全动画（2026-11-30）。3D 地图预览的全部时间驱动材质（水面、天空、地表流动、火焰与烟雾）按累积挂钟播放，不再停在初始帧；渲染内核不再做空闲跳帧（每帧都更新并渲染，FPS 读数连续），水面滚动与火焰烟雾不会冻结；页面不再要求登录，匿名直接加载地图清单。影响 WotbTools 地图预览页与本地测试入口，Android 工作区版本 5.11.0。
+- 装甲查看器外观动效与原生图卡（2026-11-30）。展台按默认车库太阳强度归一曝光（3/7≈0.428，不再用 650 聚光灯/轮廓光/半球补光）；涂装和挂件图卡改用客户端原生预览图并去掉边框（`icons.json` 覆盖 455 张 Skin 与 56 张 CustomSet 卡，486 张唯一 webp）；涂装按客户端脉动公式动起来，`glb/<id>/phase.json` 提供变换前空间相位（742 辆中 740 辆逐字节复核通过）；挂件支持 UV0 滚动与加色光晕。影响本地 11.22.0 外观数据集（候选 `11.22.0-20261130-viewer10`，未发布）与 WotbTools 装甲查看器，Android 工作区版本 5.11.0。[图卡、脉动与挂件动效契约](tank-camouflage-client-re.md#涂装动效与图卡契约2026-11-30)
+- Normandy 岸线浪、火焰与烟云（2026-11-30）。水体深度修复与固定火焰补丁并入回放；全部 28 层进场常驻粒子按客户端 `ParticleEffectSystem` 语义导出（point/rect/disc/ring/sphere 发射器、emissionVector 旋转、颜色曲线、30FPS 帧动画与相邻帧混合、自转、双风场、velocityOverLife），运行时以稳定哈希替代全局 RNG、按固定 1/60 秒步长积分，暂停与回拖可复算；覆盖 FireHouse smoke1、烟囱烟、掩体长寿命烟雾/火焰/辉光与燃烧坦克的火焰/烟/火星。本地候选 `11.22.0-20261130-normandy-particles-local` 仅更换两张 neptune 场景 GLB（其余硬链接，未发布）。[粒子与动效数据契约](game-data-sources.md#56c-场景常驻粒子--挂件动效--涂装相位数据2026-11-30)
+- 装甲查看器外观（2026-11-29）。涂装和挂件参考客户端库存顺序，按稀有度降序、同组 ID 升序显示。名称由客户端注册键和正式本地化覆盖层提供。影响本地 11.22.0 的外观索引和 WotbTools 装甲查看器，Android 工作区版本为 5.10.7。[名称、排序与导出验证](tank-camouflage-client-re.md#库存页名称与顺序)
+
+- 车库与坦克受光（2026-11-29）。五座车库按客户端 `#sceneComponentSets.Default` 的方向光与 IBL 配置重导，装甲查看器让车库、坦克和挂件共享当前光照。关闭车库后使用默认主车库的方向光与归一曝光，间接光采用中性白色参考环境。车库材质补齐有明确通道定义的粗糙度、金属度及树木 AO，按客户端最高档保留 mip 0 并使用设备支持的至多 16 倍各向异性。范围为本地 11.22.0、WotbTools 装甲查看器与对应缩略图。Android 工作区版本为 5.10.6。[光照与纹理字段](tank-garage-client-re.md#车库光照)
+- 车库地表清晰度（2026-11-29）。联动和组队车库从客户端 ULTRA `tilemask` 分支恢复四层原始 1024×1024 地表纹理。装甲查看器按 `textureTiling`、逐层 `tileScale`、混合遮罩和高度权重实时采样，并消费细节法线、粗糙度和烘焙光照。范围为本地 11.22.0 的两座 PBR 车库、相应预览图及 WotbTools 装甲查看器。Android 工作区版本为 5.10.5。[数据字段与验证](tank-garage-client-re.md#分层地表)
+- 装甲查看器外观资料（2026-11-29）。11.22 基础客户端的 5 个车库以 SC2/SCG 导出静态 GLB、停车位和 WebP 缩略图。查看器使用场景边界裁剪外景，并消费无损纹理、法线和烘焙光照。56 套挂件通过新旧插槽绑定至车辆部件，224 个带独立挂件的传奇 GLB 添加了对应的姿态锚点。与涂装封面、图标及图案一同接入本地数据集，供 WotbTools 的图卡选择窗口使用。[车库导出与边界](tank-garage-client-re.md) · [涂装字段与校验](tank-camouflage-client-re.md#1122-全量导出)
+- 车库贴图修正（2026-11-29）。按客户端 SC2 材质实例、ULTRA 模板和 shader 的 UV 声明重导 5 个车库及其缩略图。PBR 烘焙图改用自身的图集坐标，法线和烘焙图保留客户端行序，组队车库背景板恢复 A8 透明蒙版。影响 WotbTools 装甲查看器的本地 11.22.0 数据集。[材质字段与验证](tank-garage-client-re.md)
+- 坦克涂装全量导出（2026-11-28）。11.22 正式版目录包含 1,136 项注册、1,699 张纹理和 742 辆车的遮罩绑定。441 个逐车材质预设生成 373 个静态 GLB，其余 68 项保留诊断（2026-12-01 已补齐至 441/441），完整导出另存客户端复现资源。`--runtime-from` 为资产服务器生成查看器包，逐车遮罩直接引用 PNG，同版数据由打包器接入 `camouflage/`。[目录布局、覆盖范围和校验值](tank-camouflage-client-re.md#1122-全量导出)
+
+- 版本变更支持任意两个已登记数据版本即时比较（2026-11-28）。WotbTools 从 `/versions.json` 取版本和发布身份。两个版本选择器和交换按钮同排显示。选定任一版本或交换方向后，页面立即从 `/compare/v1/` 获取按两份清单计算的坦克、物品与地图差异。支持超测版本。装配条目以「新增消耗品」或「移除消耗品」配名前图标展示。Android 5.9.0 走在线服务并检查其就绪状态。资产服务配置位于 WotbTools 的资产 origin 工作树。[数据契约](game-data-sources.md)
+
+- 版本比较展示消耗品与补给的图标、字段和车辆范围（2026-11-28）。11.22 的 4 条消耗品、9 条补给变化都是适用或排除名单更新，按物品列出 TBT、Cutter、Lorraine 120 Alby 和 Jezevec。五辆 SP 坦克仅增加客户端 `no_voiceover` 语音标签，研发模块与连线无变化，现计入技术记录。重算后坦克变化 16 辆，技术记录 496 辆。WotbTools 复用已打包的客户端图标，Android 候选为 5.8.4。[数据契约](game-data-sources.md)
+
+- 坦克涂装检查包（2026-11-28）。11.22 正式客户端的 1,136 项注册已导出，441 个专用材质预设全部匹配主场景，1,699 个共享纹理解码通过。检查包包含 IS-4 和 T-62A 的静态传奇模型，以及 3 款普通涂装的图案、底色、遮罩与逐车参数。影响本地检查产物，生产发布与 WotbTools 消费契约待接入。[坦克涂装调研与重跑命令](tank-camouflage-client-re.md)
+
+- 版本比较新增逐车装配变更（2026-11-28）。按两版客户端物品过滤规则和装备预设计算消耗品、补给、装备的可用集合，同一辆车的增减及槽位变化进入参数卡片和详情。11.22 的 Lorraine 120 Alby 新增「炮弹装填加速」，本地版本对仍为新增 3 辆、变化 21 辆。WotbTools 补齐详情标签的中、英、俄翻译，Android 版本为 5.8.3。[数据契约](game-data-sources.md)
+
+- 11.22 坦克差异补齐炮管生命值（2026-11-28）。BlitzInfo 的 `11.22.0_1` 是后续槽位，主版本对照在 `11.22` 页。客户端共享炮定义确认 Lycan `700 → 999999`、Morbid `100000 → 999999`。补导两版逐炮数据后，`11.21.0_1 → 11.22.0` 的变更车辆从 19 增至 21。新增 3 辆，装甲模型变化 5 辆，配置变化 10 辆，未解析为 0。概要补回 Type 5 H Zetsu、NC 70 Błyskawica、Lorraine 120 Alby 的 6 项方向装甲，配置独有数值变化也能独立生成条目。Equalizer 模式系数待核实双版本数据源。变更覆盖本地候选 `/diffs` 与后续研究数据导出，生产仍指向原版本对。[BlitzInfo 11.22](https://blitzinfo.app/en/wg/11.22/changes) · [生成契约](game-data-sources.md#58-版本变更-diff-通道diffs2026-11-27)
+
+- 生产版本差异通道于 2026-11-28 14:22（北京时间）上线。`/diffs/` 的 62 个文件（140,079 字节）已从公网逐一回读，SHA-256、CORS 和缓存策略均匹配。两个版本对的目录、摘要与三份线上 dataset 版本戳一致。索引 SHA-256 为 `5a59983bf5e332ed3aa493589e9c233a128c49343c51c125821f3e7abea38d86`，路由部署提交为 `5542eb176`。影响 WotbTools 版本变更页和 Android 5.8.0 数据就绪检查。[WotbTools #1127](https://github.com/A158Coke/WotbTools/pull/1127)
+
+- WotbTools 坦克百科详情页去除顶部装饰横幅，车辆名称移入信息卡（2026-11-28）。通过百科列表、科技树和装甲变更进入详情时，都可在首屏更早看到车辆配置与参数。影响 WotbTools 网页与待发布的 Android 5.8.0。
+
+- WotbTools「版本变更」用目标数据集的百科规则着色（2026-11-28）。Lorraine 120 Alby 俯角 7° → 10° 为绿、装填 21.3 秒 → 22.2 秒为红，TVP VTU 近穿 225 → 205 为红。Donnola 的两个身份字段合并成金币车 → 收藏车，车型、国籍及等级按百科显示。科技树用单行标题栏展示标题和百科入口，树图有独立视口，放得下时居中，网格等级标尺贴底，鼠标拖曳可双向平移。影响 WotbTools 网页与待发布的 Android 5.8.0。
+
+- WotbTools「版本变更」页根据两版炮塔／主炮局部 ID 合并摘要与顶配的重复参数（2026-11-28）。按百科口径显示俯角、仰角、车头／车尾扇区和覆盖角。`11.21.0_1 → 11.22.0` 的 TVP VTU 近穿与远穿各自保留，Lorraine 120 Alby 俯角为 7° → 10°，M47 Chevalier 的后方俯角与扇区覆盖角分别为 3° → 2° 和 35° → 30°。装甲卡片打开新版百科详情，画内标注使用深色底板和双色引线。聚焦单板时，其余标注和引线以 30% 不透明度整层叠加，点击空白恢复全亮。版本页各区块和全站主要内容卡片采用四季表面配色，冬季科技树使用 40% 白底和 94% 白色卡片。影响 WotbTools 网页与待发布的 Android 5.8.0。
+
+- WotbTools「版本变更」页补充手机视口验证与百科参数排版（2026-11-28）。电脑侧栏与手机菜单均把「版本变更」放在「数据版本」下方作为第一项，使用与其他栏目一致的文件差异图标。新车、逐车差异和装甲明细复用百科数值样式与本地化单位。地图和装甲共用分界线手柄，两端对齐且保留 44 × 44 CSS 像素触摸区。地图摘要在宽屏与底图并排，窄屏堆叠。改动覆盖 WotbTools 网页和待发布的 Android 5.8.0。
+
+XI 级预览车的 2D 封面可按车型核查来源、复跑渲染和生成裁剪索引。见[真实封面覆盖清单与操作说明](../data/tank_image_overrides/README.md)。
+
+WotbTools 的「版本变更」页采用紧凑更新日志（2026-11-27）。新车以横排小封面和双列参数展示，车名、国籍底图、等级/国籍/车型 pill 和 8:5 裁剪与坦克百科共用样式（收藏车只改车名颜色、卡片底色不变）。装甲章节内嵌两版厚度视图，同一相机下用滑杆作对比，默认整面高亮有改动的板件。点击标注聚焦单板，点击画面其他位置恢复。以 `11.21.0_1 → 11.22.0` 的五辆装甲变化车核对两版碰撞模型，旧版 17 个、新版 18 个待高亮板件均匹配到网格。地图列表可展开，研发、物品和技术记录集中在「其他变更」。两个版本对继续消费现有 `/diffs` 数据，影响范围为 WotbTools 网页和待发布的 Android 5.8.0。
 - 左右断带模型（2026-12-02）。坦克导出器从客户端 `chassis_track_crash_L/R` 提取可选断带模型。11.22.0 本地候选验证了 742 辆车的左右网格及嵌入贴图，包内原有文件逐件保持 SHA-256。WotbTools 3D 回放按所记录的履带状态切换。见 [数据源](game-data-sources.md)。
 
 - 版本变更支持任意两个已登记数据版本即时比较（2026-11-28）。WotbTools 从 `/versions.json` 取版本和发布身份。两个版本选择器和交换按钮同排显示。选定任一版本或交换方向后，页面立即从 `/compare/v1/` 获取按两份清单计算的坦克、物品与地图差异。支持超测版本。装配条目以「新增消耗品」或「移除消耗品」配名前图标展示。Android 5.9.0 走在线服务并检查其就绪状态。WotbTools 的资产源部署配置包含比较服务。[数据契约](game-data-sources.md)
@@ -38,7 +124,7 @@ WotbTools 的「版本变更」页采用紧凑更新日志（2026-11-27）。新
 | [docs/decoupling-status.md](decoupling-status.md) | 解耦现状（BlitzKit → 本机客户端自产，已全量完成）：已定案差异清单、封面图与命名域细节、对外沟通材料 |
 | [docs/local-model-export.md](local-model-export.md) | 坦克模型本机自产管线：实现铁律（违反会静默出错）、贴图语义口径与通道搬迁、与 BlitzKit 的逐维度对照结论 |
 | [docs/map-render-align-audit.md](map-render-align-audit.md) | 地图渲染 × 客户端**差异总账**（36 图普查 40 条逐项现役状态）；**未落地项以此文为准**；光照可行性报告删档后的未定项收编于其 §五 |
-| [docs/map-quality-enhancement-plan.md](map-quality-enhancement-plan.md) | 地图画质增强计划：水面/阴影/大气/植被/贴花/后期方向的可选项、客户端依据与实施边界（W1/W3/G1/P1 已落地、L2 已撤回，其余仍为计划） |
+| [docs/map-quality-enhancement-plan.md](map-quality-enhancement-plan.md) | 地图画质增强计划：水面/阴影/大气/植被/贴花/后期的客户端依据、实施边界与逐项状态 |
 
 ## 档案（已执行完毕 / 报告留档）
 
@@ -260,6 +346,116 @@ manifest 逐文件回灌（实测差异 = 11.21.0: +184/±88、11.21.0_1: +184/�
 （`gunfireAudio.ts` 已在生产且 404 降级——发布后自动恢复，无需 pin bump：资产 origin
 内容变化不触发 Android Version-as-Code 规则）。
 
+### Normandy 回放水波时钟（2026-11-29）
+
+Normandy 的主水体 GLB 已携带客户端两层法线的滚动速率
+`[0.005, 0.005]` 与 `[-0.05, 0.05]`。WotbTools 此前把水面材质排除在回放时钟之外，
+两层一直采初始相位。材质装配现按 `uTime` 登记水面，播放、暂停与回拖沿同一回放时间，
+地图预览取初始帧。修复适用于所有流动水面，使用现有地图资产。
+
+### 装甲查看器外观动效与原生图卡（2026-11-30）
+
+- 展台当前按默认车库太阳强度归一曝光（`3/7≈0.428`，无聚光灯/轮廓光/半球补光；2026-12-01 取代此前的 0.8 展台曝光）。涂装与挂件图卡改用
+  客户端原生预览图并去掉卡片边框；库存页文字改为纯文字行。`camouflage/icons.json` 共 513
+  项：Skin 455、CustomSet 56（挂件卡全覆盖）、Voiceover 2（其中 `voiceover_test` 无图），
+  去重后 486 张 webp。1,136 项涂装中 512 项有原生卡图；其余 623 项（411 项同时声明
+  `texture` 与 `colorMap`、212 项仅 `texture`）走 72×72 CacheSprite 纹样预览。
+  `CamoDataProvider::CacheSprite`（`0x7a0830`）加载 `camoInfo.textures[0]` 并整张送
+  sprite 构造，`textures[0]` 与两个声明槽的对应顺序仍未定版，运行时暂沿用
+  `general.colorMap ?? general.texture`，槽位顺序问题按部分支持上报。
+- 涂装脉动按客户端 `pbr-vp.sl` / `pbr-fp.sl` / `lit-materials-fp.sl` 实现：默认
+  `isAnimated=false, power=1, speed=1, aniAmplitude=0.5, middle=0.5, width=0.1,
+  smooth=0.3, waveSpeed=2, waveLength=1`，按 look → 国别覆盖 → 车辆覆盖逐字段合并，
+  未知键或非法值整体降级为静态（fail-closed）。`glb/<tank_id>/phase.json` 提供变换前
+  空间相位（`nativeY = dot(phase, position.xyz1)`）；`11.22.0` 中 742 辆有 740 辆通过
+  字节比对，`11.22.0-full` 重导 19217 / 20497 后补齐，覆盖 742/742。
+- 挂件材质 `extras.wotbTextureScroll` 携带 `speed` / `offset`（UV0 滚动，负值按
+  `x-floor(x)` 回绕）与 `additiveTint`（加色光晕，仅 `Textured.material` +
+  `AlphaBlendAdditive` 写出；蓝 `(0.4810,0.9521,1.8944)`、橙
+  `(1.3975,0.8325,0.2675)`、紫 `(0.9320,0.7622,1.8944)`)。本批 72 个挂件 GLB 共 6 种
+  滚动变体、3 种带 tint。`Birthday_Ten_Trace_mtr` 声明的 `(0,0.15)` 滚动位于
+  `StateSwitcher activeState=0` 的非激活批次，导出（按声明活动态）不含该几何，
+  运行时无滚动。
+- 本地候选 `release/viewer10-native-motion/datasets/11.22.0` 现为 release
+  `11.22.0-20261130-viewer10-camo-all`（14,304 件 / 14,768,365,840 字节，content digest
+  `sha256:be2e36fb…`，manifest `sha256:c0df2db9…`，`verify --full` PASS）。相对旧 viewer10
+  （14,168 件 / 13,437,400,087 字节，`sha256:4d838177…`）仅 `camouflage/**` 变化：
+  441/441 预设模型（+68）与 512 张裁边图卡，涂装目录 5,634 件 / 9,763,492,560 字节；
+  挂件、车库、740 份 `phase.json` 逐字节不变。旧涂装目录
+  `release/camouflage-viewer10-11220-old` 保留回滚。WotbTools 侧 vue-tsc 干净，
+  全量 618 文件 / 7,503 用例通过；视觉由用户验收。Android 工作区版本 5.11.0。
+- 挂件与相位完整候选 `release/viewer10-native-motion/datasets/11.22.0-full`
+  （release `11.22.0-20261201-viewer10-full`，14,307 件 / 14,770.0 MB，content digest
+  `sha256:84d89b57…`，manifest `sha256:21e07ceb…`，`verify --full` PASS）。相对
+  `11.22.0` 变化 `attachments/**`（`set_defender` 恢复，配对 8,759 → 9,012，诊断
+  820 → 567）以及 `glb/19217`、`glb/20497` 的当前导出器模型与恒等 `phase.json`
+  （相位覆盖 742/742，两车动画涂装不再部分支持）。原 `11.22.0` 与 `11.22.0-attach`
+  目录保持已 stamp 内容不变。
+
+### 3D 回放坦克光影接入地图太阳（2026-11-30）
+
+- 受光与阴影同源：高清/极致启用一张单级方向光阴影贴图（2048²、`PCFSoftShadowMap`，
+  正交半径高清 64 m / 极致 84 m），每帧跟焦到相机注视点；灯位/方向直接沿用
+  `lighting.json` 的太阳（`applyMapLighting` 落点），与地图烘焙阴影同向。
+- 投射者为场景 GLB 静态网格与地形（水面/天空排除），接收者为坦克
+  （`MeshStandardMaterial`，GLB 挂载时置 `castShadow`/`receiveShadow`）；坦克落在地面的
+  影子由既有接地/轮廓投影负责，二者共用同一太阳方向。
+- 地面/地形不采样这张阴影图：其烘焙光照图已包含同一太阳的静态阴影，再接收会二次压暗。
+- 接地/轮廓阴影偏好默认开启（仅高清/极致有效，可在画面性能设置关闭）；地图预览会话
+  （无坦克）不启用太阳阴影。边界：非级联 CSM，只覆盖注视点附近的 64/84 m。
+- 验证：`sunShadow` 纯函数单测 + 接线守卫、画质表/渲染设置/接地阴影用例更新；全量前端
+  套件通过。视觉（建筑/树木遮挡坦克、坦克落影方向）由用户验收。
+
+### Normandy 岸线浪、火焰与烟云（2026-11-30）
+
+- 并入暂存的水体折射 `polygonOffset` 修复与场景固定火焰导出补丁。Normandy 全部 28 层
+  进场常驻粒子按客户端 `ParticleEffectSystem` 源语义导出：POINT/RECT/ONCIRCLE_VOLUME/
+  ONCIRCLE_EDGES/SPHERE 五种发射器（RECT 按 VanDerCorput 采立体盒、圆盘按 `sqrt(rand)`
+  取半径、球面/球体分表面与体积）、`emissionVector` 的逆旋转矩阵与实体旋转复合、
+  颜色/透明度/尺寸/速度四条生命周期曲线、按 `frameFPS` 播放的图集帧动画（
+  `loopFrames`/`blendFrames`/`randomFrameOnStart`/`animSpeedOverLife`）、基础/随机自转、
+  最多 4 个风场的 `ApplyWind` dt² 力（`windScale=100`，力窗随层时间截断）。实体/发射器
+  缩放只接受单位值，float32 舍入（`|v−1|≤1e-6`）按单位处理——燃烧坦克
+  `fire_tank1` 的 `0.99999994` 因此不再整只 fail-closed，补回其 smoke/fog 两层
+  （`tools/test_export_map_ambient_sprites.py` 锁定该判据）。与客户端的
+  已记录差异：全局 RNG 改为按粒子索引的稳定哈希、风力按固定 1/60 秒步长积分、
+  `numberVariation` 的速率抖动与 `scaleVelocityFactor` 尺寸联动不单独建模（后者以
+  billboard 尺寸近似）——回放暂停/回拖因此逐帧复算一致。地图预览没有回放时钟：全部
+  时间驱动材质（水面、天空、地表流动、火焰与烟雾）按累积挂钟播放，预览与回放动画一致；
+  渲染内核不再做空闲跳帧（始终逐帧渲染、FPS 读数连续），水面滚动与火焰烟雾不会因视角
+  不动而冻结；地图预览页同时改为免登录。
+- 重导 `map/neptune/scenery.glb` 与 `map/neptune_02/scenery.glb`（52,794,108 字节，
+  `sha256:ac3f6228…`；基线 43,350,072 字节 / `sha256:43325372…`），nodes/meshes/materials
+  与基线完全一致；新增 10 条固定火焰（`ambientSprites`）与 28 条常驻粒子层
+  （`ambientParticles`，point 17 / disc 9 / ring 2，帧长 1/16/22/29 的图集动画，含烟囱
+  `smoke1`、相邻 `smoke` 与燃烧坦克的 smoke/fog）。导出器仍只对 `33_neptune_nt` 空间
+  启用；其余 30 个有进场粒子的场景共 1,578 层尚未导出。
+- 本地候选 `release/11.22.0-normandy-particles-local`（release
+  `11.22.0-20261130-normandy-particles-local`，7,843 件 / 4,545,908,784 字节，content digest
+  `sha256:c0704e8c…`，`verify --full` PASS），除两张 GLB 外全部硬链接，**尚未发布**；
+  待用户对浪线、火焰与烟雾做视觉验收后再按资产发布流程上线。
+
+### 11.22.0 流水、烟云与场景材质动画（2026-11-29）
+
+- 按客户端 `Textured.material` 和 `materials-vp/fp.sl` 接入表面 FlowMap。Yukon 河道、
+  Ghost Factory 熔炉、Alpenstadt 烟云合计 4 个材质使用原始流向、速度和位移幅度。
+- 动画 UV0 按客户端旗标应用静态偏移及滚动速率，带光照图的材料仍在 UV1 采光照。
+  瀑布和烟雾的软混合使用底图 alpha 乘独立 UV1 掩码，跟随回放时钟。
+- 36 个场景重导通过。阿里云更新了 12 个 GLB 路径，涵盖 8 个基础场景及 4 个变体，
+  公网逐文件回读通过。
+  [材质字段与资产版本](game-data-sources.md#11220-地表和效果层动画)
+
+### 11.22.0 极致水面折射与云层动画（2026-11-29）
+
+- Steam 11.22.0 build 26588673 的 `WaterAllQualities.material` 将 `ULTRA_HIGH` 指向
+  `REAL_REFRACTION`。按随包 `water-fp.sl` 导出折射色调、扰动与 `SPECULAR`，WotbTools
+  使用主相机场景色与深度控制近岸淡出，按菲涅尔混合折射与实时反射。启用折射的水面不透明并写深度。
+- 天空按 `Skyobject.material` 的 `FlowMap` 预设导出线性 RG 流向图、速度和位移幅度。
+  WotbTools 用客户端双相位公式采样，回放沿用环境时钟，地图预览保持初始帧。
+- 36 个场景重导成功。阿里云 11.22.0 新资产版本更新 34 个基础场景及 7 个地图变体的
+  `scenery.glb`，覆盖 23 个有折射材质的场景、27 个有天空动画的场景。
+  数据范围、兼容与发布清单见[来源文档](game-data-sources.md#11220-极致水面与天空动画)。
+
 ### 地图要素完整化（第二批）：草系统 + 地图边界（2026-11-17，数据面新增 + 消费端）
 
 **做了什么**：把审计表最后两个"客户端会渲染、导出器跳过"的类补齐，并给粒子 FX 定性：
@@ -305,8 +501,8 @@ Android `wotbVersion` 已在消费分支 bump。
 `MapBorderRenderObject` 边界。
 
 **2026-11-17 续（用户报障）**：① **环境动画冻结**——地图预览放弃全部时间驱动环境动画
-（水波法线滚动/草风摆/动画混合层），水面材质排除出动画表、`uTime` 固定 0；回放会话仍按
-回放时钟驱动。② **三角形草**——导出器取同图首个 VRO
+（水波法线滚动/草风摆/动画混合层），独立预览的 `uTime` 固定 0；回放时钟接线见
+2026-11-29 条目。② **三角形草**——导出器取同图首个 VRO
 （60k 档，lod0 为 27/7/7/3 顶点稀疏三角）；改为按 lod0 几何量取 **500 档完整草簇**
 （38/39/26/5 顶点、54–81 索引），实例预算仍 60k，28 图 `grass.*` 重导。③ **全部变体**——
 打包器 `index.json` 增 `variantKey`（注册表原 key）与 `variant`（GLB `scene.extras.
@@ -345,7 +541,7 @@ Schlick，uSunSpecColor 按查看器曝光归一）。待办：ULTRA 折射、W3
 `fadeDistance/verticalFadeWidth/backSideFade` 全为 0/0/false，客户端 shader 也没有组件
 字段映射证据，按 fail-closed 不实现。
 
-**共享地图 base 发布（2026-11-17）**：按用户裁示，现行三个 active dataset 共用同一套
+**共享地图 base 发布（2026-11-17）**：按用户裁示，当时三个 active dataset 共用同一套
 地图资产，直接原地更新共享 `map/` base（不新建 release）：`map/` 669→776 件
 （+28 图草层 105 件、plant 投影贴花 2 件；86 件 scenery/terrain 等替换）+
 根 `index.json`（55 图变体目录）与 `map2d/index.json`，195 路径 / 140 唯一对象 / 966.7 MB 入对象库，三份 release
@@ -747,6 +943,7 @@ https://assets.wotbtools.com` PASS。前端已上线无需再动——百科 DPM
 
 ### 数据面
 
+- **版本变更总览：语义 diff 工具 + 本地 `/diffs` 通道 + 线上 mechanics1 对齐（2026-11-27，数据面 + 工具 + 文档）**：线上 `11.22.0` 已在 r2 之后前进两级——**r3**（2x 坦克图，743 件）与 **mechanics1**（新增 `data/tankMechanics.json`，并给 187 份 `tank/*.json` 补 `mechanics` 字段；`delta.json` base=r3，1 added + 187 modified）。本机 `release/asset_pack_11220` 已从 r2 逐文件同步到 `11.22.0-20261126-mechanics1`（931 件 / 13.4 MB，逐文件 sha256 校验），全量 `verify --pack --full` **7843 件 / 4.53 GB PASS**，`content_digest sha256:7edf65be…`、`manifest_sha256 4976f44f…`；`release/asset_pack`（11.21.0）检出 **187 份陈旧 `tank/*.json` + 多余 `data/tankMechanics.json`**（旧导出器世代），已按 `11.21.0-20261125-ui1` 回拉修复并移除多余文件，**7810 件 / 4.51 GB PASS**；`release/versions.json` 重新生成（default `11.22.0`=mechanics1；`11.4.0.138-r5` 预览别名手工合并且保留）。**新工具 `tools/version_diff.py`**（`--lineage data/version_lineage.json --datasets-root release/datasets --out release/diffs --all --strict`）：按**语义键**比较相邻主线 dataset，输出 `release/diffs/index.json` 与 `diffs/<from>__<to>/<fromRelease>__<toRelease>/{meta,summary}.json`、逐车 `tanks/<id>.json`、逐图 `maps/<id>.json`、`items.json`。配对规则：配置按 `(turret_local, gun_local)`（`turret_name` 为空，名字只作回退；重复键 fail-closed）、弹种按 `type`、发动机按名字、研发模块按 `(category, name_en, level)` 且 unlock stem 解析成显示名、科技树 `sourceModule` 同法解析、地图按仓库 `map_index.json` 的 `space` 聚合（11.22 变体目录自指 `variantKey`，不得当新图；36 space vs 43 key）、destructibles 逐实例比较 `collision.health`/`type.health`/`collision_type`/原型/名称/位置。内部 ID（`shell_global_ids`、`localId`、`stem`、`gameVersion`）不参与比较；单侧出现字段进 **schema 桶**（如 `mechanics:187`、`stats.clip:249`、`skills.effects.lobbyIcon:20`），展示层重生成（2x 图标 / `map2d` / cover / ground）与 3D 产物（模型 / 悬挂 / 履带）分桶，纯模型车进 `modelOnly`，未解析引用列出并在 `--strict` 下失败。**真实结果**：`11.21.0→11.21.0_1` 仅 +1（Relic D3），0 语义变化（Rinoceronte 仅模型）；`11.21.0_1→11.22.0` **+3 / -0 / ~19 辆（装甲 5、配置 10）、仅模型 7、地图 36、schema mechanics 187 + stats.clip 249、unresolved 0**；物品面 consumables 4 / provisions 9，科技树边 0。测试 `tools/test_version_diff.py` 15 例覆盖本地 ID 配对 / 重复 fail-closed、ID 噪声、装甲板、schema 桶、stem 重命名、地图变体、destructibles、lineage、集成、配置 chip 契约与新增配置。**本地通道**：`scripts/serve_asset_pack.mjs` 新增第 5 参数 `diffsDir`（默认 `release/diffs`）并静态伺服 `/diffs/...`；WotbTools 侧页面 `?view=agent-version-diff` 已按本契约实现——新增/移除坦克用百科同款紧凑卡（8:5 封面 + 内容框裁剪），参数变化逐车内嵌旧/新对照（条目名与坦克百科参数面板同源，含研究子树模块统计），装甲章节**内嵌双版本装甲厚度视图**（WebGL 厚度着色 + 变动板面高亮填色 + 左右滑杆切换两版，类似 blitzinfo；`ArmorComparisonViewport` + `armorComparisonModel/Scene`），地图保留前后底图滑杆，研发/物品/技术记录折叠页尾；前端归 WotbTools，本轮不发 WASM、不需 pin bump。**发布状态**：`/diffs` 已在 2026-11-28 上线，见本页最新进展。发布时必须整棵 tree 与两个 dataset 的 `release` 绑定，页面会读取 `/v/<id>/version.json` 校验并在不一致时告警，禁止用旧 diff 冒充新 release。**波及面**：WotbTools 新增页面 / 导航项，属 bundled frontend 变更，按 Version-as-Code 递增到 **5.8.0**（release note 已把 `/diffs` 发布标为发布前置）；WASM pin 与解析契约不动。
 - **坦克封面改用客户端 `@2x` 高清档（2026-11-26，数据面 + 导出器 + 契约）**：客户端 `Gfx/UI/BigTankIcons/` 每张封面都有 1x 与 `@2x` 两档（11.22：1171 对）；`@2x` 是**真实高分辨率资源**而非 1x 放大——对 1x 做双三次上采样后比高频细节，`@2x` 原图为 **1.33–1.54 倍**（T-34 / PzIV / Type59 / M48A1 / IS-7 实测），11.22 的 742 辆车 **742/742 全部有 `@2x`**，不存在覆盖取舍。**导出器**：`tools/export_tank_icons.py` 自本 commit 起**默认取 `@2x`**（1x 仅在缺失时回退；`--use-1x` 显式回退旧口径，`--use-2x` 保留为兼容无操作）；`apply_data_version.py` 的审定封面目录（`data/tank_image_overrides`）字节比对显式 `--use-1x`——该目录的 `placeholder_sha256` 与 8 张审定图都以 1x 为基准，2x 化须另做目录刷新，不能在这里绕过门禁。**数据面（本地按 11.22 pb 重导）**：742 张封面 **4.0 MB → 11.3 MB（+7.3 MB）**，画布 `553×(256×128) + 189×(128×128)` → **`550×(512×256) + 192×(256×256)`**；`tank_images/crops.json` 同步重算（742 条 / 50,330 B，逐车 `canvas_w/canvas_h`），包 manifest 仍 **7842 件 / 4526.3 MB（+7.28 MB，件数不变）**。**消费契约**：WotbTools 已按 `crops.json` 的逐车画布算展示框（`tankIconCrop.js`），无需前端改版，也**不得写死 256×128**；8 张超测审定封面（`data/tank_image_overrides/covers/*.webp`，256×128）继续原样覆盖，2x 化时其余车为 512×256 / 256×256 的混合画布也由同一契约处理。**验证**：742/742 `iconPath` 命中、`tier` 全 2x、0 缺失；crops 计数与图标 1:1；`tools/test_export_tank_icons.py`（档位选择 / 1x 回退 / 两档同键 / 混合画布内容框）。**波及面**：所有 dataset 的 `tank_images/**` + `crops.json` 随下一次 pack 重导更新（默认 11.22.0 的 742 张已随本 release 更新；11.21 与超测通道保留旧包直到各自重发）；无解析器 / WASM / 前端改动。**origin 已发布（2026-11-26）**：基于 r2 的 release **`11.22.0-20261126-r3`**（digest `sha256:0227a370…`，manifest 7842 件 / 4526.3 MB，`delta` **743 处 = 742 图标 + `crops.json`**，其余 7099 件逐字节复用 r2）；`asset_release verify --pack --full` PASS（742 辆）、`asset_store adopt` + `verify --full --links` PASS（255,481 条 / 10,152 对象）、`dataset.sh link --dataset 11.22.0 --release 11.22.0-20261126-r3` PASS（default 仍 11.22.0）；公网 `/versions.json` → r3，14 条跨族抽样（tank_images / crops / data / glb / map / ui / research / suspension / tread / tank / index）sha256 **14/14 一致**、根 `current` 与 `/v/11.22.0/` 同验，WotbTools `deploy/assets/verify.sh` PASS；对象库 **10,154 对象 / 6434.7 MB**、41 release 逻辑 **182.9 GB**（去重 96.5%，gc 清 1 个无引用对象）。
 - **车辆机制（TankMechanics）数据面 + 坦克百科机制标签 / 装甲查看器突击弹（2026-11-26，数据面 + 前端消费）**：按用户需求把客户端**逐车机制清单**与**官方机制文案**接入坦克百科详情页，并在坦克百科与装甲查看器中按距离显示 TrayShell（突击弹）的期望伤害。**数据权威**：`Data/3d/Tanks/Parameters/<nation>/<stem>.yaml` 的 `mechanics:` 流式列表（客户端 hangar `VehicleParamsPanel` 同源）——11.22 客户端 771 份 Parameters 中 **187 辆 / 15 种机制 / 206 条声明**（`LTCamo` 120、`AlteredSpotDuration`/`InternalTrack`/`ReserveAmmo` 13、`ShotDispersionStabilizator` 12、`ImprovedDetection` 9、`MovableArmor`/`TrayShell` 6、`WithoutCrew` 3、`DesertPower`/`ATGM`/`DraculaTrack`/`NotDamageModuls`/`DoubleShot` 2、`TripleShot` 1；17 个未桥接 stem 的 19 条声明跳过，原始 YAML 口径 225 条）；文案取 `Data/Strings/{en,zh-Hans,ru}` 的 `TankMechanics/*`，缺 `MovableArmorDescription`/`TrayShellDescription` 由官方运行时覆盖层（`stufficons.wgcdn.co/localizations/<lang>.yaml`）补齐，三语全量；`AlteredSpotDuration` 的文案键按客户端 UI 映射为 `ReducedSpotDuration`。**TrayShell × 6**（`R121_KV4_KTT` 28417、`Pl30_SDP_Wz58T` 19073、`Pl28_SDP_Wz_60` 19329、`Pl29_NC_Wz_70T` 19585、`Pl27_SDP_Wz_66T` 19841、`Pl120_Wz61_Ussar` 23169）：车辆 XML `<extras><trayShell>` 给出 `kinds=ARMOR_PIERCING_CR` 与 4 段 `50/120/200/720 × 1.4/1.2/1.0/0.8`；`distance` = 段上界，最后一段 720 为最大射程（倍率自 200 m 起算），只作用于 APCR（标准/金币）。**实现**：新增 `tools/export_tank_mechanics.py`（Parameters + XML 结构折算 `ParamName1..10` 与客户端 `localizationValues` **逐字比对**，不一致 fail-closed；`--fetch-localizations` 可下载覆盖层）→ `data/tank_mechanics.json`（15 种机制 × 三语标题/说明 + 187 辆清单 + 来源 sha256）；`scripts/export_asset_pack.py` 复制为包内 `data/tankMechanics.json`（缺文件 fail-closed）；Rust `tank_configs.rs` 读同一文件把**车级** `mechanics` 注入 `tank/{id}.json` 顶层（无机制省略、不复制进 config）。**前端（WotbTools `feat/tray-shell-mechanics`，`wotbVersion` 5.7.3）**：详情头卡（等级/国籍/种类 + 研发入口）新增机制标签：默认只显示名称，点击打开小窗口显示原文（标题/说明按当前语言，`%(ParamNameN)` 由车级 `localizationValues` 替换，缺文案显式提示）；火力卡弹种明细新增 TrayShell 逐段期望伤害表（≤50 / 50–120 / 120–200 / ≥200 m，按配置器平均伤害 × 倍率）；装甲查看器 HUD 增加当前距离伤害与倍率徽标，判定链 `judgment` 用**射手**机制按同一距离（射击复现 = 服务器弹道长度；静态检视 = 相机→命中点）缩放平均伤害（模块伤害不缩放）。**验证**：`tools/test_export_tank_mechanics.py` PASS（15 种机制 / 6 辆分段锚定 / 三语齐全 / 无绝对路径 provenance）；`cargo test tank_mechanics_follow_client_parameters` PASS（28417 结构、28689 三机制顺序、无机制车省略）；`tank_data` 重生成 738 份、28417 顶层含 `mechanics` 且 config 不含；WotbTools `tankMechanics` 10 项纯函数/接线守卫、`ArmorShotHud` 16 项、坦克百科 51 项、装甲查看器 95 项、机制标签/参数面板/文案 25 项、`npm run typecheck` 全 PASS。**波及面**：仅新增字段/文件（additive）；不改 WASM pin、不 bump 本仓 release 版本。**origin 已发布（2026-11-27）**：基于 r3 的 release `11.22.0-20261126-mechanics1`（7843 件，digest `sha256:7edf65be…`，manifest `4976f44f…`，delta **188 处 = 187 辆 tank + `data/tankMechanics.json`**，其余 7655 件逐字节复用 r3）；`asset_release verify --pack --full` PASS（742 辆）、`dataset.sh link --dataset 11.22.0 --release 11.22.0-20261126-mechanics1` PASS（default 仍 11.22.0）、公网 188/188 文件 sha256 一致、WotbTools `deploy/assets/verify.sh` PASS；对象库 10,342 对象 / 6436.7 MB、42 release 逻辑 187.4 GB（去重 96.6%）。机制文案/枚举变化必须重跑导出并显式补 `MECHANIC_TEXT_NAME`（未知机制/段数 fail-closed）。详见 [game-data-sources.md](game-data-sources.md) §2.10。
 - **版本变更总览：语义 diff 工具 + 本地 `/diffs` 通道 + 线上 mechanics1 对齐（2026-11-27，数据面 + 工具 + 文档）**：线上 `11.22.0` 已在 r2 之后前进两级——**r3**（2x 坦克图，743 件）与 **mechanics1**（新增 `data/tankMechanics.json`，并给 187 份 `tank/*.json` 补 `mechanics` 字段；`delta.json` base=r3，1 added + 187 modified）。本机 `release/asset_pack_11220` 已从 r2 逐文件同步到 `11.22.0-20261126-mechanics1`（931 件 / 13.4 MB，逐文件 sha256 校验），全量 `verify --pack --full` **7843 件 / 4.53 GB PASS**，`content_digest sha256:7edf65be…`、`manifest_sha256 4976f44f…`；`release/asset_pack`（11.21.0）检出 **187 份陈旧 `tank/*.json` + 多余 `data/tankMechanics.json`**（旧导出器世代），已按 `11.21.0-20261125-ui1` 回拉修复并移除多余文件，**7810 件 / 4.51 GB PASS**；`release/versions.json` 重新生成（default `11.22.0`=mechanics1；`11.4.0.138-r5` 预览别名手工合并且保留）。**新工具 `tools/version_diff.py`**（`--lineage data/version_lineage.json --datasets-root release/datasets --out release/diffs --all --strict`）：按**语义键**比较相邻主线 dataset，输出 `release/diffs/index.json` 与 `diffs/<from>__<to>/<fromRelease>__<toRelease>/{meta,summary}.json`、逐车 `tanks/<id>.json`、逐图 `maps/<id>.json`、`items.json`。配对规则：配置按 `(turret_local, gun_local)`（`turret_name` 为空，名字只作回退；重复键 fail-closed）、弹种按 `type`、发动机按名字、研发模块按 `(category, name_en, level)` 且 unlock stem 解析成显示名、科技树 `sourceModule` 同法解析、地图按仓库 `map_index.json` 的 `space` 聚合（11.22 变体目录自指 `variantKey`，不得当新图；36 space vs 43 key）、destructibles 逐实例比较 `collision.health`/`type.health`/`collision_type`/原型/名称/位置。内部 ID（`shell_global_ids`、`localId`、`stem`、`gameVersion`）不参与比较；单侧出现字段进 **schema 桶**（如 `mechanics:187`、`stats.clip:249`、`skills.effects.lobbyIcon:20`），展示层重生成（2x 图标 / `map2d` / cover / ground）与 3D 产物（模型 / 悬挂 / 履带）分桶，纯模型车进 `modelOnly`，未解析引用列出并在 `--strict` 下失败。**真实结果**：`11.21.0→11.21.0_1` 仅 +1（Relic D3），0 语义变化（Rinoceronte 仅模型）；`11.21.0_1→11.22.0` **+3 / -0 / ~19 辆（装甲 5、配置 10）、仅模型 7、地图 36、schema mechanics 187 + stats.clip 249、unresolved 0**；物品面 consumables 4 / provisions 9，科技树边 0。测试 `tools/test_version_diff.py` 15 例覆盖本地 ID 配对 / 重复 fail-closed、ID 噪声、装甲板、schema 桶、stem 重命名、地图变体、destructibles、lineage、集成、配置 chip 契约与新增配置。**本地通道**：`scripts/serve_asset_pack.mjs` 新增第 5 参数 `diffsDir`（默认 `release/diffs`）并静态伺服 `/diffs/...`；WotbTools 侧页面 `?view=agent-version-diff` 已按本契约实现——新增/移除坦克用百科同款紧凑卡（8:5 封面 + 内容框裁剪），参数变化逐车内嵌旧/新对照（条目名与坦克百科参数面板同源，含研究子树模块统计），装甲章节**内嵌双版本装甲厚度视图**（WebGL 厚度着色 + 白色轮廓高亮改动板件 + 左右滑杆切换两版，类似 blitzinfo；`ArmorComparisonViewport` + `armorComparisonModel/Scene`），地图保留前后底图滑杆，研发/物品/技术记录折叠页尾；前端归 WotbTools，本轮不发 WASM、不需 pin bump。**发布状态**：`/diffs` **尚未发布到 `assets.wotbtools.com`**；发布时必须整棵 tree 与两个 dataset 的 `release` 绑定，页面会读取 `/v/<id>/version.json` 校验并在不一致时告警，禁止用旧 diff 冒充新 release。**波及面**：WotbTools 新增页面 / 导航项，属 bundled frontend 变更，按 Version-as-Code 递增到 **5.8.0**（release note 已把 `/diffs` 发布标为发布前置）；WASM pin 与解析契约不动。
@@ -806,8 +1003,9 @@ https://assets.wotbtools.com` PASS。前端已上线无需再动——百科 DPM
 - **超测服 t11p2 预览包（2026-11-05/06，数据面更新）**：新预览源
   `WotBlitz_11.4.0.130_t11p2.zip`（`11.22_supertest_tier11_5`）整理上线，dataset 通道
   重组为 `supertest`（超测服，当时 default）+ `11.21.0`（现役）——超测服整体复用同一
-  通道随预览轮次重指（t11b → t11p2 → …），`11.22` 通道待正式服包发布时加入（终态
-  三通道：超测服 / 11.21 / 11.22）；旧通道 `11.21.0-t11-preview` 已 `unlink` 下线。
+  通道随预览轮次重指（t11b → t11p2 → …），`11.22` 通道于 2026-11-26 随正式版上线并
+  接任 default（见本页 2026-11-26 条目；当时终态设想为三通道：超测服 / 11.21 / 11.22）；旧通道
+  `11.21.0-t11-preview` 已 `unlink` 下线。
   生产 release **`t11p2-20261106`**（**6000 件 / 4460.8 MB / 743 辆 = 738 + 5 XI**，
   digest `sha256:ea489ff1…`；首发 `t11p2-20261105` 因穿深缺陷同日替换，均保留回滚）。
   新实装 XI：`R228_KR_1`（28161）、`A179_Black_Rock`（30241，收藏车不上树）、

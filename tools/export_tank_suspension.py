@@ -20,6 +20,7 @@ import argparse
 import base64
 import json
 import pathlib
+import re
 import struct
 import sys
 
@@ -161,6 +162,39 @@ def parse_chain(text: str) -> list[list]:
     return out
 
 
+_PHYS_WHEEL_RE = re.compile(r"\{([^}]*)\}")
+_PHYS_FIELD_RE = re.compile(r"(\w+):\s*([^,}]+)")
+
+
+def parse_physical_wheels(raw: str) -> list[list]:
+    """11.22 起部分车的 `suspension.physicalWheels`（行内 flow 列表）→ 既有 wheels 记录。
+
+    客户端把旧的 12 B base64 `wheels` 块换成了逐轮结构：
+    `{down, movable, outside, trackIndex, trackOffset, up}`。与旧记录的语义对应
+    （docs/tank-suspension-client-re.md §2/§六；11.22 同车跨版本逐轮一致）：
+    `flag = movable ? 1 : 0`（1=负重轮）、`a = up`、`b = down`（夹紧区间 `[pz−b, pz+a]`）。
+
+    `outside`/`trackIndex`/`trackOffset` 在 11.22 全量语料中恒为 `false/0/0`——语义
+    （内外侧/多履带分组）未取证，**非零即 fail-closed**，不猜分组。
+    """
+    entries = _PHYS_WHEEL_RE.findall(raw)
+    if not entries:
+        raise SuspensionParseError("empty_suspension: physicalWheels 为空")
+    out: list[list] = []
+    keys = {"down", "movable", "outside", "trackIndex", "trackOffset", "up"}
+    for ent in entries:
+        fields = {k: v.strip() for k, v in _PHYS_FIELD_RE.findall(ent)}
+        if set(fields) != keys:
+            raise SuspensionParseError(f"physicalWheels 字段集不符: {sorted(fields)}")
+        if fields["outside"].lower() != "false":
+            raise SuspensionParseError("physicalWheels.outside 非零：语义未取证")
+        if _f(fields["trackIndex"]) != 0 or _f(fields["trackOffset"]) != 0:
+            raise SuspensionParseError("physicalWheels.trackIndex/trackOffset 非零：语义未取证")
+        flag = 1 if fields["movable"].lower() == "true" else 0
+        out.append([flag, _f(fields["up"]), _f(fields["down"])])
+    return out
+
+
 def parse_suspension(txt: str) -> dict | None:
     """Parameters yaml 文本 → 悬挂块（无 suspension 段 → None）。"""
     lines = txt.splitlines()
@@ -173,9 +207,12 @@ def parse_suspension(txt: str) -> dict | None:
     out["enabled"] = _b(sus["enabled"]) if "enabled" in sus else True
     out["wheels_reaction_speed"] = _f(sus.get("wheelsReactionSpeed", 0.0))
     out["chunk_prototype_extending"] = _f(sus.get("chunkPrototypeExtending", 0.0))
-    if not sus.get("wheels"):
-        raise SuspensionParseError("empty_suspension: wheels 为空块")
-    out["wheels"] = parse_wheels(str(sus["wheels"]))
+    if sus.get("wheels"):
+        out["wheels"] = parse_wheels(str(sus["wheels"]))
+    elif sus.get("physicalWheels"):
+        out["wheels"] = parse_physical_wheels(str(sus["physicalWheels"]))
+    else:
+        raise SuspensionParseError("empty_suspension: wheels/physicalWheels 缺失")
     # 履带链：两代键式（复数 map / 单数串）；键序保留（多段模型 = 多个 key）
     if "leftTrackChains" in sus or "rightTrackChains" in sus:
         keys: list[str] = []

@@ -75,6 +75,15 @@ CLASS_WORDS = ("lightTank", "mediumTank", "heavyTank", "AT-SPG")
 KIND_ID = {"ARMOR_PIERCING": 0, "ARMOR_PIERCING_CR": 1, "HOLLOW_CHARGE": 2, "HIGH_EXPLOSIVE": 3}
 
 
+def rarity_flags(gold: bool, collectible: bool) -> dict:
+    """稀有度两字段：收藏身份以客户端 tags 的 `collectible` **标记**为准，金币价只决定
+    premium。个别隐藏/测试车给 0 价覆盖（11.22 `A201_Jezevec`：`7500<gold/>` 后跟
+    `<price>0</price>`，last-wins 后 gold=False）——价格覆盖不得把收藏车降级成普通车。
+    """
+    return {"is_premium": bool(gold and not collectible),
+            "is_collector": bool(collectible)}
+
+
 def default_game_data() -> pathlib.Path:
     for c in GAME_DIR_CANDIDATES:
         p = pathlib.Path(c)
@@ -637,8 +646,7 @@ class Extractor:
             "tier": tier,
             "tank_type": tank_type,
             "hp": hp,
-            "is_premium": bool(gold and not collectible),
-            "is_collector": bool(gold and collectible),
+            **rarity_flags(gold, collectible),
             "speed_forward": ffloat(speed, "forward"),
             "speed_reverse": ffloat(speed, "backward"),
             "hull_traverse": 0.0,  # field27 与客户端非同量，不提取（比较时跳过）

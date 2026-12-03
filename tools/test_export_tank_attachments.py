@@ -1,0 +1,543 @@
+"""Check attachment mounts, animation bindings, and particle preview selection."""
+from copy import deepcopy
+import json
+from pathlib import Path
+import random
+import struct
+import unittest
+from unittest.mock import patch
+import zlib
+
+import numpy as np
+
+from export_attachment_effects import animation_clip, declared_attachment_parts, emitter_layers, sprite_bindings
+from export_attachment_motion import add_attachment_animation
+from attachment_preview_actions import apply_attachment_preview, attachment_actions
+from export_attachment_particles import (EffectStart, _alpha_segments, _fuse_blend_edges, _preview_particle_starts,
+                                         _mesh_particle_entry, _moving_mesh_entries, _relaxed_layer,
+                                         _sample_mesh_birth_scalar, _soft_depth_slope, _sprite_entry, _styled_mesh_material,
+                                         export_attachment_particles)
+from export_tank_attachments import TESLA_PREVIEW_EVENTS, collect_slots, tesla_preview
+from export_tank_glb import Glb, Image, TexStore, decode_dds, export_visual, imagecodecs, matrix_trs
+
+
+class AttachmentSlotsTests(unittest.TestCase):
+    def test_mesh_birth_random_segment_interpolates_center_and_width(self):
+        curve = [2, [[3, 2., 0.2, 1., 3.], [1, 6., 0.6]]]
+        rng = random.Random(10)
+        self.assertEqual(_sample_mesh_birth_scalar(curve, 0.1, rng), 2.)
+        self.assertAlmostEqual(_sample_mesh_birth_scalar(curve, 0.4, rng),
+                               4. + (0.5 - random.Random(10).random()) * 2.)
+        self.assertEqual(_sample_mesh_birth_scalar(curve, 0.6, rng), 6.)
+        with self.assertRaises(ValueError):
+            _sample_mesh_birth_scalar([2, [[9, 4., 0.2]]], 0.1, rng)
+
+    def test_animated_mesh_channels_retain_distinct_rectangles_on_same_frame_clock(self):
+        rects = [[0, 0, .5, 1], [.5, 0, .5, 1]]
+        reversed_rects = rects[::-1]
+        game = Path('.')
+        layer = {"enableVertexAnimation": True, "spriteSampler": 0x201150,
+                 "vertexAnimationPath": "displacement", "vertexAnimationSampler": 0x201150,
+                 "enableNoise": True, "noisePath": "noise", "noiseSampler": 0x201150,
+                 "frameOverLifeEnabled": True, "frameOverLifeFPS": 64,
+                 "enableMask": True, "maskSpritePath": "mask", "maskSampler": 0x201155}
+        with patch('export_attachment_particles._atlas', side_effect=[
+                (b'mask', rects), (b'noise', reversed_rects), (b'displacement', reversed_rects)]):
+            material = _styled_mesh_material(Glb(), game, layer, "color", b'color', rects)
+        self.assertEqual((material['fps'], material['frames'], material['mask']['frames']), (64, rects, rects))
+        self.assertEqual(material['noise']['frames'], reversed_rects)
+        self.assertEqual(material['vertexAnimation']['frames'], reversed_rects)
+        with patch('export_attachment_particles._atlas', return_value=(b'mask', rects + rects)):
+            with self.assertRaisesRegex(ValueError, 'must match'):
+                _styled_mesh_material(Glb(), game, layer, "color", b'color', rects)
+
+    def test_long_alpha_ramp_preserves_authored_jump_keys(self):
+        curve = [2, [[1, 0.9, 0.25], [0, 0.2, 0.25], [1, 0.3, 1.0]]]
+        segments = _alpha_segments(curve)
+        self.assertEqual([row[:2] for row in segments["keys"]], [[0.25, 0.9], [0.25, 0.2], [1., 0.3]])
+        self.assertEqual(segments["hold"], [0, 1, 0])
+
+    def test_zero_width_random_alpha_is_the_authored_linear_center(self):
+        curve = [2, [[3, 1., 0., 0., 0.], [1, 0.5, 1.]]]
+        self.assertEqual(_alpha_segments(curve), {"keys": [[0., 1., -0.5, -0.5], [1., 0.5, 0., 0.]],
+                                                  "hold": [0, 0]})
+        curve[1][0][3] = .25
+        self.assertIsNone(_alpha_segments(curve))
+
+    def test_native_mesh_particle_y_facing_keeps_axial_pivot_and_blend(self):
+        layer = {"particleOrientation": 4, "cullMode": 2, "blending": 8,
+                 "inheritPosition": True, "inheritChangesRotation": True, "inheritChangesScale": True,
+                 "number": 15, "life": 1000, "startTime": 7.267, "endTime": 1000,
+                 "colorOverLife": [2, *([[[1, 1, 0]]] * 4)],
+                 "size3d": [1, 2, 4], "sizeOverLife3ds": [0.5, 0.5, 1],
+                 "angle3d": [0, 180, 0], "pivotPoint3d": [0, 0, -0.1]}
+        entry = _mesh_particle_entry(layer, {"type": 0}, np.eye(4), np.array([0, 1, 0]), 1, 1000, 0)
+        matrix = np.array(entry["matrix"]).reshape(4, 4).T
+        np.testing.assert_allclose(matrix @ [0, 0, 0, 1], [0, 0.6, 0, 1])
+        np.testing.assert_allclose(matrix @ [0, 0, 1, 0], [0, -4, 0, 0])
+        np.testing.assert_allclose(matrix @ [0, 1, 0, 0], [1, 0, 0, 0])
+        self.assertEqual(entry["blend"], "premultiplied")
+        self.assertIsNone(_mesh_particle_entry({**layer, "number": [0, "vehicle_speed", [], []]},
+                                               {"type": 0}, np.eye(4), np.zeros(3), 1, 1000, 0))
+
+    def test_native_point_sprite_keeps_electric_atlas_and_cubic_size(self):
+        layer = {"layerType": "particles", "isSingle": True, "particleOrientation": 2,
+                 "life": 1, "startTime": 0, "endTime": 1, "size3d": [1, 1, 1],
+                 "blending": 8, "randomOffsetOnStart": True, "randomFrameOnStart": True,
+                 "useFresToAlpha": True, "fresToAlphaBias": 0.25, "fresToAlphaPower": 2,
+                 "angle3d": [90, 180, -45],
+                 "alphaOverLife": [2, [[0, 1, 0], [2, 0.5, 0.4, 0, -1], [1, 0, 1]]],
+                 "sizeOverLife3ds": [2, [[2, 0, 0, 3, 0], [1, 1, 1]], [[1, 1, 0]], [[1, 0, 0]]]}
+        frames = [[0, 0, 0.5, 1, 0, 0, 1, 1], [0.5, 0, 0.5, 1, 0, 0, 1, 1]]
+        sprite = _sprite_entry(layer, {"type": 0}, [0, 0, 0], None, 0, frames, 1, 0, native_life=True)
+        self.assertEqual(sprite["frames"], frames)
+        self.assertEqual(sprite["fresnel"], [0.25, 2])
+        self.assertEqual(sprite["sizeRamp"], [[[0, 0, 3, 0], [1, 1, 0, 0]], [[0, 1, 0, 0]]])
+        self.assertTrue(sprite["randomFrameOnStart"])
+        self.assertEqual(sprite["nativeRotation"], [np.pi / 2, np.pi, -np.pi / 4])
+        self.assertEqual(sprite["alphaRamp"], [[0, 1, 0, 0], [0.4, 0.5, 0, -1], [1, 0, 0, 0]])
+        self.assertEqual(sprite["alphaSteps"], 1)
+
+    def test_soft_particles_use_flag_and_shader_default(self):
+        self.assertIsNone(_soft_depth_slope({"softParticles": False, "depthDifferenceSlope": 150.0}))
+        self.assertEqual(_soft_depth_slope({"softParticles": True}), 2.0)
+        self.assertEqual(_soft_depth_slope({"softParticles": True, "depthDifferenceSlope": 150.0}), 150.0)
+        with self.assertRaisesRegex(ValueError, "depthDifferenceSlope"):
+            _soft_depth_slope({"softParticles": True, "depthDifferenceSlope": float("nan")})
+
+    def test_fixed_sprites_keep_native_blending_and_particle_orientation(self):
+        layer = {"layerType": "particles", "isSingle": True, "particleOrientation": 2,
+                 "life": 1, "startTime": 0, "endTime": 1, "size3d": [1, 1, 1]}
+        frames = [[0, 0, 1, 1, 0, 0, 1, 1]]
+        for mode, expected in {1: "alpha", 2: "rgb-add", 3: "additive", 5: "multiply",
+                               7: "premultiplied", 8: "fuse-add", 4: None, 6: None}.items():
+            with self.subTest(mode=mode):
+                relaxed = _relaxed_layer({**layer, "blending": mode})
+                sprite = _sprite_entry(relaxed, {"type": 0}, [0, 0, 0], None, 0, frames, 1, 0)
+                if expected is None:
+                    self.assertIsNone(sprite)
+                else:
+                    self.assertEqual(sprite["blend"], expected)
+                    self.assertEqual(sprite["axes"], "x")
+
+    def test_fused_blend_keeps_only_the_authored_mode_eight_edges(self):
+        self.assertEqual(_fuse_blend_edges({"blending": 8, "fuseBlendAddEdges": [0, 1]}), [0.0, 1.0])
+        self.assertIsNone(_fuse_blend_edges({"blending": 8}))
+        self.assertIsNone(_fuse_blend_edges({"blending": 3, "fuseBlendAddEdges": [1, 0]}))
+        with self.assertRaisesRegex(ValueError, "fuseBlendAddEdges"):
+            _fuse_blend_edges({"blending": 8, "fuseBlendAddEdges": [0.5, 0.5]})
+
+    def test_effect_sources_include_quality_and_vehicle_overrides(self):
+        look = {"customEntities": {"slot": {"item": "base"}, "Low": {"slot": {"item": "low"}}},
+                "override": {"gb": {"override": {"tank": {"customEntities": {
+                    "slot": {"item": "alternate"}, "unused": {"item": "set_empty_dummy"},
+                }}}}}}
+        self.assertEqual(set(declared_attachment_parts(look)), {"base", "low", "alternate"})
+
+    def test_nested_layers_keep_active_texture_dependencies(self):
+        disabled = "~res:/Gfx/Particles/inactive"
+        inherited = "~res:/Gfx/Particles/shared"
+        emitter = {"layers": [{"flowmapPath": disabled, "enableFlow": False,
+                               "maskSpritePath": inherited, "enableMask": False,
+                               "innerEmitter": {"layers": [{"spritePath": inherited}]}}]}
+        self.assertEqual(sprite_bindings(emitter_layers(emitter)), {disabled: False, inherited: True})
+
+    def test_animation_header_checks_crc_and_preserves_clip_metadata(self):
+        body = struct.pack("<fI", 11.0, 1) + b"native track payload"
+        header = struct.pack("<4sIII", b"DVAF", 1, zlib.crc32(body), len(body))
+        self.assertEqual(animation_clip(header + body), {"duration": 11.0, "trackCount": 1})
+        with self.assertRaisesRegex(ValueError, "CRC"):
+            animation_clip(header + body[:-1] + b"!")
+
+    def test_inactive_prop_uses_authored_retracted_pose_without_playing_its_clip(self):
+        glb = Glb()
+        prop = glb.node("Spring")
+        glb.nodes[prop].update({"translation": [0., 0., 2.], "scale": [1., 1., 1.]})
+        records = {"attachmentSkins": [{"motion": "prop.anim", "joints": {"spring": prop}, "node": prop,
+                                        "schedule": [], "showDuringMotion": True}]}
+        channels = [
+            {"target": "translation", "times": np.array([0., 1.]), "values": np.array([[0., 0., -1.], [0., 0., 2.]])},
+            {"target": "scale", "times": np.array([0., 1.]), "values": np.array([[.01], [1.]])},
+        ]
+        clip = (1., [{"uid": "spring", "channels": channels}])
+        with patch("export_attachment_motion.read_attachment_clip", return_value=clip):
+            self.assertIsNone(add_attachment_animation(glb, Path("box.sc2.dvpl"), records, initial_clip_pose=True))
+            self.assertEqual(glb.nodes[prop]["translation"], [0., 0., -1.])
+            self.assertEqual(glb.nodes[prop]["scale"], [.01, .01, .01])
+            self.assertEqual(glb.animations, [])
+            extras = glb.nodes[prop]["extras"]
+            self.assertEqual(extras["wotbAttachmentVisibility"], [(0., False)])
+            schedule = [{"at": 3., "repeats": 1}, {"at": 3.5, "repeats": 0}, {"at": 6., "repeats": 1}]
+            records["attachmentSkins"][0]["schedule"] = schedule
+            motion = add_attachment_animation(glb, Path("box.sc2.dvpl"), records, initial_clip_pose=True)
+            self.assertEqual(motion["wotbAttachmentMotion"], {"prop.anim": schedule})
+            self.assertEqual(extras["wotbAttachmentVisibility"],
+                             [(0., False), (3., True), (3.5, False), (6., True), (7., False)])
+            self.assertEqual(len(glb.animations[0]["channels"]), 2)
+
+    def test_skin_preserves_dava_bind_translation_and_authored_inverse(self):
+        root_bind = np.array([[0, -1, 0, 3], [1, 0, 0, 4], [0, 0, 1, 5], [0, 0, 0, 1]])
+        child_bind, authored_inverse, mount = np.eye(4), np.eye(4), np.eye(4)
+        child_bind[:3, 3] = [6, 7, 8]
+        authored_inverse[:3, 3] = [10, 11, 12]
+        mount[:3, 3] = [2, 4, 6]
+
+        def joint(uid, parent, bind, inverse):
+            return {"joint.uid": uid, "joint.parentIndex": parent, "joint.bindPose": bind.T.tolist(),
+                    "joint.invBindPose": inverse.T.tolist()}
+
+        scene = {"#hierarchy": [{"name": "ghost", "components": {
+            "0": {"comp.typename": "RenderComponent", "rc.renderObj": {
+                "ro.batches": {"0000": {"rb.datasource": 1}},
+                "skinnedObject.batch0.targetsData": {"$bytes": "01000000"},
+            }},
+            "1": {"comp.typename": "SkeletonComponent", "joints": {
+                "0000": joint("root", 0xffffff, root_bind, np.eye(4)),
+                "0001": joint("child", 0, child_bind, authored_inverse),
+            }},
+            "2": {"comp.typename": "MotionComponent", "motion.filepath": "ghost.anim"},
+        }}]}
+        scene["#hierarchy"].append(deepcopy(scene["#hierarchy"][0]))
+        glb = Glb()
+        with patch("export_tank_glb.Geometry") as geometry:
+            geo = geometry.return_value
+            geo.groups = {1: {}}
+            geo.verts.return_value = np.array([[0, 0, 0, 0, 0, 1], [1, 0, 0, 0, 0, 1],
+                                              [0, 1, 0, 0, 0, 1]], dtype=np.float32)
+            geo.indices.return_value = [0, 1, 2]
+            geo.uv_sets.return_value = []
+            geo.skin.return_value = (np.zeros((3, 4), dtype=np.uint16),
+                                     np.tile([1, 0, 0, 0], (3, 1)).astype(np.float32))
+            _, stats, _ = export_visual(Path("ghost.sc2.dvpl"), glb, TexStore(Path("."), 0), "none", "ghost",
+                                        scene=scene, initial_transform=mount, require_lod_component=False,
+                                        attachment_skin=True)
+
+        skin = glb.skins[0]
+        root, child = (glb.nodes[index] for index in skin["joints"])
+        np.testing.assert_allclose(root["translation"], [3, 4, 5])
+        np.testing.assert_allclose(root["rotation"], [0, 0, np.sqrt(0.5), np.sqrt(0.5)])
+        np.testing.assert_allclose(child["translation"], [6, 7, 8])
+        accessor = glb.accessors[skin["inverseBindMatrices"]]
+        view = glb.views[accessor["bufferView"]]
+        inverse = np.frombuffer(glb.buf, dtype="<f4", count=32, offset=view["byteOffset"]).reshape(2, 4, 4)
+        np.testing.assert_allclose(inverse[1].T, authored_inverse @ np.linalg.inv(mount))
+        del inverse  # The animation exporter appends to the GLB buffer.
+        tracks = [{"uid": "child", "channels": [{"target": "translation",
+                   "times": np.array([0, 1]), "values": np.array([[6, 7, 8], [9, 10, 11]])}]}]
+        with patch("export_attachment_motion.read_attachment_clip", return_value=(1.0, tracks)):
+            add_attachment_animation(glb, Path("ghost.sc2.dvpl"), stats)
+        self.assertEqual([channel["target"]["node"] for channel in glb.animations[0]["channels"]],
+                         [glb.skins[0]["joints"][1], glb.skins[1]["joints"][1]])
+
+    def test_joint_rotations_preserve_angles_when_an_axis_dominates(self):
+        angle = np.deg2rad(135)
+        for axis, (a, b) in enumerate(((1, 2), (2, 0), (0, 1))):
+            with self.subTest(axis=axis):
+                matrix = np.eye(4)
+                matrix[a, a] = matrix[b, b] = np.cos(angle)
+                matrix[b, a] = np.sin(angle)
+                matrix[a, b] = -matrix[b, a]
+                expected = np.zeros(4)
+                expected[axis] = np.sin(angle / 2)
+                expected[3] = np.cos(angle / 2)
+                _, q, _ = matrix_trs(matrix)
+                np.testing.assert_allclose(q, expected)
+
+    def test_rate_effect_exports_runtime_fields_and_anchor_without_geometry(self):
+        emitter = {"layers": [{"activeLODS": [True, True, True, True], "spritePath": "sprite"}]}
+        scene = {"#hierarchy": [{"name": "turret_01", "#hierarchy": [{"name": "emitter", "components": {
+            "0": {"comp.typename": "ParticleEffectComponent", "pe.effectDuration": 3,
+                  "pe.repeatsCount": 0xffffffff, "pe.startFromTime": 0.5,
+                  "pe.emitters": [{"emitter.position": [1, 2, 3]}]},
+        }}]}]}
+        frames = [[0, 0, 1, 1, 0, 0, 1, 1]]
+        glb = Glb()
+        with (patch("export_attachment_particles._emitter", return_value=emitter),
+              patch("export_attachment_particles._atlas", return_value=(b"pixels", frames)),
+              patch("export_attachment_particles._particle_sprite", return_value={"size": [1, 1]})):
+            particles, sprites, diagnostics = export_attachment_particles(
+                scene, Path("source.sc2.dvpl"), glb, Path("."), track_pose=True)
+        self.assertEqual(sprites, [])
+        self.assertEqual(diagnostics, {"rendered": 1})
+        self.assertEqual(particles, [{"particles": True, "size": [1, 1], "texture": 0,
+                                     "frames": frames, "position": [1, 2, 3], "duration": 3,
+                                     "offset": 0, "prewarm": 0.5, "basis": [0, 0, 0, 1],
+                                     "poseAnchor": "turret_01"}])
+        payload = glb.finish([], "particle test", scene_extras={"ambientParticles": particles})
+        length, = struct.unpack_from("<I", payload, 12)
+        asset = json.loads(payload[20:20 + length])
+        self.assertNotIn("meshes", asset)
+        self.assertNotIn("nodes", asset["scenes"][0])
+        self.assertEqual(asset["scenes"][0]["extras"]["ambientParticles"], particles)
+
+    def test_joint_bound_particles_preserve_local_offset_without_inheriting_scale(self):
+        effect = {"name": "glow", "components": {
+            "0": {"comp.typename": "ParticleEffectComponent", "pe.effectDuration": 3,
+                  "pe.repeatsCount": 0xffffffff, "pe.startFromTime": 0,
+                  "pe.attachementToJoint": "node-muzzle", "pe.inheritScale": False,
+                  "pe.emitters": [{"emitter.position": [1, 0, 0]}]},
+            "1": {"comp.typename": "TransformComponent", "tc.localTranslation": [2, 3, 4],
+                  "tc.localRotation": [0, 0, 0, 1], "tc.localScale": [0.01, 0.01, 0.01]},
+        }}
+        owner = {"name": "armature", "#hierarchy": [effect, {"name": "sibling", "#hierarchy": [deepcopy(effect)]}]}
+        scene = {"#hierarchy": [owner]}
+        layer = {"isSingle": True, "activeLODS": [True, True, False, False],
+                 "layerType": "particles", "life": 1, "endTime": 2, "size3d": [0.15, 0.15, 1.0],
+                 "spritePath": "sprite", "particleOrientation": 2, "blending": 3}
+        glb = Glb()
+        joint_index = glb.node("muzzle")
+        with (patch("export_attachment_particles._emitter", return_value={"type": 0, "layers": [layer]}),
+              patch("export_attachment_particles._atlas", return_value=(b"pixels", [[0, 0, 1, 1, 0, 0, 1, 1]]))):
+            particles, sprites, stats = export_attachment_particles(
+                scene, Path("source.sc2.dvpl"), glb, Path("."),
+                joint_nodes={id(owner): {"node-muzzle": joint_index}})
+        self.assertEqual(particles, [])
+        self.assertEqual(stats, {"rendered_sprite": 2})
+        entry, = glb.nodes[joint_index]["extras"]["ambientSprites"]
+        self.assertEqual(entry["position"], [2, 3, 4])
+        self.assertEqual(entry["size"], [0.15, 0.15])
+        self.assertEqual(entry["emitterOffset"], [1, 0, 0])
+        self.assertIs(entry["ignoreWorldScale"], True)
+        fallback, = sprites
+        np.testing.assert_allclose(fallback["position"], [2.01, 3, 4])
+        self.assertNotIn("emitterOffset", fallback)
+
+        owner["#hierarchy"][1]["components"] = {"0": {"comp.typename": "SkeletonComponent", "joints": {
+            "0": {"joint.uid": "node-muzzle"}}}}
+        with (patch("export_attachment_particles._emitter", return_value={"type": 0, "layers": [layer]}),
+              patch("export_attachment_particles._atlas", return_value=(b"pixels", [[0, 0, 1, 1, 0, 0, 1, 1]]))):
+            _, sprites, stats = export_attachment_particles(scene, Path("source.sc2.dvpl"), glb, Path("."),
+                joint_nodes={id(owner): {"node-muzzle": joint_index}})
+        self.assertEqual(sprites, [])
+        self.assertEqual(stats, {"rendered_sprite": 1, "unsupported_particle_joint": 1})
+
+    def test_timed_switch_particles_follow_their_own_exported_branch(self):
+        def branch(name):
+            return {"name": name, "components": {"0": {"comp.typename": "ParticleEffectComponent",
+                "pe.effectDuration": 3, "pe.repeatsCount": 0xffffffff, "pe.startFromTime": 0,
+                "pe.emitters": [{"emitter.position": [0, 0, 0]}]}}}
+
+        first, reset, unused = map(branch, ("first", "reset", "unused"))
+        scene = {"#hierarchy": [{"name": "switch", "components": {"0": {
+            "comp.typename": "StateSwitcherComponent", "ssc.activeState": 0,
+            "ssc.state0": "first", "ssc.state1": "reset", "ssc.state2": "unused"}},
+            "#hierarchy": [first, reset, unused]}]}
+        glb = Glb()
+        first_node = glb.node("first")
+        reset_node = glb.node("reset")
+        emitter = {"layers": [{"activeLODS": [True] * 4, "spritePath": "sprite"}]}
+        with (patch("export_attachment_particles._emitter", return_value=emitter),
+              patch("export_attachment_particles._atlas", return_value=(b"pixels", [[0, 0, 1, 1, 0, 0, 1, 1]])),
+              patch("export_attachment_particles._particle_sprite", return_value={"size": [1, 1]})):
+            particles, sprites, stats = export_attachment_particles(scene, Path("source.sc2.dvpl"), glb, Path("."),
+                effect_starts={id(first): EffectStart(0, False), id(reset): EffectStart(0.25, True), id(unused): 0},
+                branch_nodes={id(first): first_node, id(reset): reset_node})
+        self.assertEqual((particles, sprites), ([], []))
+        self.assertEqual(stats, {"rendered": 2})
+        first_particle, = glb.nodes[first_node]["extras"]["ambientParticles"]
+        reset_particle, = glb.nodes[reset_node]["extras"]["ambientParticles"]
+        self.assertEqual(first_particle["offset"], 0)
+        self.assertEqual(reset_particle["offset"], 0.25)
+
+    def test_particle_preview_obeys_the_authored_branch_delay_and_layer_flags(self):
+        effect = {"name": "effect", "components": {
+            "0": {"comp.typename": "ParticleEffectComponent", "pe.effectDuration": 3,
+                  "pe.repeatsCount": 0xffffffff, "pe.startFromTime": 0,
+                  "pe.emitters": [{"emitter.position": [0, 0, 0]}]},
+        }}
+        action = {"comp.typename": "ActionComponent", "0000": {
+            "act.type": 1, "act.event": 2, "act.userEventId": "TankIsShownInNewScreen",
+            "act.delay": 7.25, "act.entityName": "*** Self ***",
+        }}
+        scene = {"#hierarchy": [
+            {"name": "a", "#hierarchy": [effect]},
+            {"name": "b", "components": {"0": action}, "#hierarchy": [deepcopy(effect)]},
+        ]}
+        layer = {"isSingle": True, "activeLODS": [True, True, True, True],
+                 "spritePath": "sprite", "particleOrientation": 2, "blending": 8}
+        emitter = {"layers": [layer, {**layer, "isDisabled": True}]}
+        with (patch("export_attachment_particles._emitter", return_value=emitter),
+              patch("export_attachment_particles._atlas", return_value=(b"pixels", [])),
+              patch("export_attachment_particles._sprite_entry", return_value={"texture": 0}) as convert):
+            _, sprites, _ = export_attachment_particles(scene, Path("source.sc2.dvpl"), Glb(), Path("."))
+        self.assertEqual(sprites, [{"texture": 0}])
+        self.assertEqual(convert.call_args.args[0], layer)
+        self.assertEqual(convert.call_args.args[-2], 7.25)
+        scene["#hierarchy"][0]["components"] = {"0": deepcopy(action)}
+        self.assertEqual(_preview_particle_starts(scene), {})
+        del scene["#hierarchy"][0]["components"]
+        action["0000"]["act.entityName"] = "effect"
+        self.assertEqual(_preview_particle_starts(scene), {})
+
+    def test_attachment_actions_only_start_the_selected_event_target(self):
+        def effect(name):
+            return {"name": name, "components": {"0": {"comp.typename": "ParticleEffectComponent"}}}
+
+        def action(kind, trigger, name, target, delay=0, repeats=-1):
+            return {"act.type": kind, "act.event": trigger, "act.userEventId": name,
+                    "act.entityName": target, "act.delay": delay, "act.stopAfterNRepeats": repeats}
+
+        idle, hit, damage = (effect(name) for name in ("idle", "hit", "damage"))
+        scene = {"#hierarchy": [{"name": "root", "components": {"0": {
+            "comp.typename": "ActionComponent",
+            "0": action(1, 1, "UnusedAddedEventName", "idle"),
+            "1": action(1, 2, "AttackerDamagedEnemy", "mount->hit", 0.5, 2),
+            "2": action(4, 2, "AttackerDamagedEnemy", "idle"),
+            "3": action(1, 2, "PlayerHasDamageFromEnemy", "damage", 0, 1),
+        }}, "#hierarchy": [idle, {"name": "mount", "#hierarchy": [hit]}, damage]}]}
+        actions, unsupported = attachment_actions(scene)
+        self.assertFalse(unsupported)
+        starts, partial = apply_attachment_preview(scene, actions, ())
+        self.assertFalse(partial)
+        self.assertEqual(starts, {id(idle): EffectStart(0, False), id(hit): None, id(damage): None})
+        starts, partial = apply_attachment_preview(scene, actions, ("AttackerDamagedEnemy",))
+        self.assertFalse(partial)
+        self.assertEqual(starts, {id(idle): None, id(hit): EffectStart(0.5, False, 2), id(damage): None})
+
+    def test_mesh_burst_integrates_gravity_after_position_and_keeps_birth_spacing(self):
+        emitter = {"type": 0, "emissionVector": [0, 1, 0]}
+        layer = {"particleOrientation": 8, "cullMode": 2, "blending": 1, "startTime": 0.1,
+                 "endTime": 0.21, "number": 20, "life": 0.3, "velocity": 3, "spin3d": [0, 0, 60],
+                 "forces": [{"forceIsActive": True, "forceType": "grav", "dragForceTimingType": "ovr_layer",
+                             "isGlobal": False, "dragForceInfinityRange": True, "worldAlign": True,
+                             "startTime": 0, "endTime": 3, "dragForceLine": [18, 0, 0]}]}
+        rows = _moving_mesh_entries(layer, emitter, np.eye(4), np.array([1, 2, 3]), 1, 1, 0.4)
+        self.assertEqual(len(rows), 2)
+        first, second = rows
+        self.assertAlmostEqual(second["start"] - first["start"], 0.05)
+        self.assertEqual(first["matrix"][12:15], [1, 2, 3])
+        np.testing.assert_allclose(first["motion"]["keys"][1][:3], [0, 0.05, 0])
+        np.testing.assert_allclose(first["motion"]["keys"][2][:3], [0, 0.10, -0.005])
+        self.assertAlmostEqual(first["motion"]["keys"][2][5], np.radians(2), places=6)
+        layer["forces"][0]["dragForceInfinityRange"] = False
+        self.assertIsNone(_moving_mesh_entries(layer, emitter, np.eye(4), np.zeros(3), 1, 1, 0))
+
+    def test_attachment_relay_preserves_delays_and_positive_cycle(self):
+        def action(kind, event, target="*** Self ***", delay=0, relay=""):
+            return {"act.type": kind, "act.event": 2, "act.userEventId": event,
+                    "act.entityName": target, "act.delay": delay, "act.stopAfterNRepeats": 1,
+                    "act.eventToTrigger": relay}
+
+        def effect(name):
+            return {"name": name, "components": {"0": {"comp.typename": "ParticleEffectComponent"}}}
+
+        first, second = effect("first"), effect("second")
+        owner = {"name": "projector", "components": {
+            "0": {"comp.typename": "ActionComponent",
+                  "0": action(1, "show", "first"), "1": action(10, "show", delay=4, relay="second"),
+                  "2": action(1, "second", "second"), "3": action(10, "second", delay=16, relay="show"),
+                  "4": action(6, "hit")},
+            "1": {"comp.typename": "MotionComponent"},
+        }, "#hierarchy": [first, second]}
+        scene = {"#hierarchy": [owner]}
+        actions, unsupported = attachment_actions(scene)
+        self.assertFalse(unsupported)
+        motions, cycles = {}, []
+        starts, partial = apply_attachment_preview(scene, actions, ("show",), motion_starts=motions,
+                                                   particle_loop_times=cycles)
+        self.assertFalse(partial)
+        self.assertEqual(cycles, [20])
+        self.assertEqual(starts, {id(first): EffectStart(0, True, 1), id(second): EffectStart(4, True, 1)})
+        self.assertEqual(motions, {id(owner): []})
+        _, partial = apply_attachment_preview(scene, actions, ("hit",), motion_starts=motions)
+        self.assertFalse(partial)
+        self.assertEqual(motions, {id(owner): [{"at": 0, "repeats": 1}]})
+
+    def test_delayed_switch_keeps_the_reset_and_stops_only_its_target_motion(self):
+        node = {"name": "switch", "components": {
+            "0": {"comp.typename": "StateSwitcherComponent", "ssc.activeState": 0,
+                  "ssc.state0": "rest", "ssc.state1": "flash", "ssc.statesCount": 2},
+        }}
+        actions = {}
+        for i, (kind, delay, index, event) in enumerate(
+                [(8, 0, 1, "kill"), (8, 4, 0, "kill"), (6, 0, -1, ""), (7, 0, -1, "kill"),
+                 (6, 4, -1, "kill")]):
+            actions[str(i)] = {"act.type": kind, "act.event": 2 if event else 1, "act.userEventId": event,
+                               "act.entityName": "*** Self ***", "act.delay": delay,
+                               "act.switchIndex": index, "act.stopAfterNRepeats": -1}
+        node["components"]["1"] = {"comp.typename": "ActionComponent", **actions}
+        node["components"]["2"] = {"comp.typename": "MotionComponent"}
+        scene = {"#hierarchy": [node]}
+        actions, pending = attachment_actions(scene)
+        motions, switches = {}, {}
+        _, partial = apply_attachment_preview(scene, actions, ("kill",), motion_starts=motions,
+                                              switch_timelines=switches)
+        self.assertFalse(partial or pending)
+        self.assertEqual(list(switches.values()), [[(0., 1), (4, 0)]])
+        self.assertEqual(motions[id(node)], [{"at": 0, "repeats": -1},
+                                           {"at": 0, "repeats": 0},
+                                           {"at": 4, "repeats": -1}])
+
+    def test_fixed_sprite_preserves_frame_speed_at_coincident_transition(self):
+        layer = {"layerType": "particles", "isSingle": True, "size3d": [1, 1, 0], "life": 3,
+                 "startTime": 0, "endTime": 3, "particleOrientation": 4, "blending": 3,
+                 "frameOverLifeEnabled": True, "frameOverLifeFPS": 1,
+                 "animSpeedOverLife": [2, [[1, 0, 0], [1, 0, 0.2], [1, 16, 0.2], [1, 16, 0.5]]]}
+        entry = _sprite_entry(layer, {"type": 0}, [0, 0, 0], None, 0, [[0, 0, 1, 1, 0, 0, 1, 1]],
+                              3, 0, native_life=True)
+        self.assertEqual([key[:2] for key in entry["frameSpeed"]["keys"]],
+                         [[0, 0], [0.2, 0], [0.2, 16], [0.5, 16]])
+
+    def test_tesla_preview_separates_idle_one_shot_and_destroyed_actions(self):
+        def entity(name, component, actions):
+            return {"name": name, "components": {
+                "0": {"comp.typename": component},
+                "1": {"comp.typename": "ActionComponent", **{
+                    str(i): {"act.type": kind, "act.event": 2, "act.userEventId": event,
+                             "act.entityName": "*** Self ***", "act.delay": 0,
+                             "act.stopAfterNRepeats": repeats}
+                    for i, (event, kind, repeats) in enumerate(actions)
+                }},
+            }}
+        alive, dead, kill = "TankAliveInBattle", "TankDeadInBattle", "KillEnemy"
+        glow = entity("glow", "ParticleEffectComponent", [(alive, 1, 1), (dead, 4, -1), (kill, 1, -1)])
+        idle = entity("idle", "MotionComponent", [(alive, 6, -1)])
+        shoot = entity("shoot", "MotionComponent", [(kill, 6, 1)])
+        scene = {"#hierarchy": [glow, idle, shoot]}
+        self.assertEqual(tesla_preview(scene, TESLA_PREVIEW_EVENTS["battle"]), ({id(glow): EffectStart(0, True)}, {"idle": -1}))
+        self.assertEqual(tesla_preview(scene, TESLA_PREVIEW_EVENTS["kill"]), ({id(glow): EffectStart(0, False)}, {"idle": -1, "shoot": 1}))
+        self.assertEqual(tesla_preview(scene, TESLA_PREVIEW_EVENTS["destroyed"]), ({}, {"idle": -1}))
+
+    @unittest.skipUnless(Image is not None and imagecodecs is not None, "DDS decoder dependency unavailable")
+    def test_dds_mips_decode_authored_blocks_through_one_pixel(self):
+        header = bytearray(128)
+        header[:4] = b"DDS "
+        struct.pack_into("<4I", header, 4, 124, 0x20000, 4, 4)
+        struct.pack_into("<I", header, 28, 3)
+        header[84:88] = b"DXT1"
+        raw = bytes(header) + b"".join(struct.pack("<HHI", rgb565, 0, 0)
+                                        for rgb565 in (0xf800, 0x07e0, 0x001f))
+        for level, rgb in enumerate(((255, 0, 0), (0, 255, 0), (0, 0, 255))):
+            pixels, decoder = decode_dds(raw, level=level)
+            self.assertEqual(decoder, "DXT1")
+            self.assertEqual(pixels.shape, (4 >> level, 4 >> level, 4))
+            self.assertEqual(tuple(pixels[0, 0]), (*rgb, 255))
+        self.assertEqual(decode_dds(raw[:-1], level=2), (None, "short"))
+
+    def test_legacy_and_current_slots_share_the_same_pose_space(self):
+        def legacy(name, translation):
+            return {"comp.typename": "SlotComponent", "sc.slotName": name,
+                    "sc.configFilePath": "../../Customization.yaml",
+                    "sc.attachmentTranslation": translation,
+                    "sc.attachmentScale": [1, 1, 1], "sc.attachmentRotation": [0, 0, 0, 1]}
+
+        scene = {"#hierarchy": [{"name": "turret_01", "components": {
+            "0": {"comp.typename": "TransformComponent", "tc.localTranslation": [50, 0, 0]},
+            "1": legacy("first", [1, 2, 3]),
+            "2": legacy("second", [4, 5, 6]),
+        }, "#hierarchy": [{"name": "socket", "components": {
+            "0": {"comp.typename": "TransformComponent", "tc.localTranslation": [0, 5, 0]},
+            "1": {"comp.typename": "NewSlotComponent", "slots": {"0": {
+                "name": "third", "configFilePath": "../../Customization.yaml",
+                "transform": {"position": [2, 0, 3], "scale": [1, 1, 1], "quaternion": [0, 0, 0, 1]}}}},
+        }}]}]}
+        slots = collect_slots(scene)
+        self.assertEqual(set(slots), {"first", "second", "third"})
+        self.assertEqual([slots[key][0][0] for key in slots], ["turret_01"] * 3)
+        self.assertEqual(slots["first"][0][2][12:15], (1, 2, 3))
+        self.assertEqual(slots["second"][0][2][12:15], (4, 5, 6))
+        self.assertEqual(slots["third"][0][2][12:15], (2, 5, 3))
+
+
+if __name__ == "__main__":
+    unittest.main()
