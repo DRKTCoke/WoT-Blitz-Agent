@@ -189,6 +189,7 @@ lumber_01、neptune_01）分段表与基础变体一致，共用基础目录。�
 | 包内路径 | 文件数 | 来自（见第一节编号） |
 |---|---|---|
 | `glb/{tank_id}/{model,collision}.glb` | 1476 | #8（738 辆 × 2） |
+| `glb/{tank_id}/track_damage.glb` | 742（11.22.0 本地候选） | 提取客户端左右断带节点，合计 186,390,496 字节，原有 7,843 个文件的 SHA-256 不变 |
 | `tank/{tank_id}.json` | 738 | #6（由 `tank_data/` 改名） |
 | `tank_images/{id}.webp` + `crops.json` | 739 | #9（展示裁剪数据面） |
 | `game_data/{id}.json` | 738 | #4 / #5 |

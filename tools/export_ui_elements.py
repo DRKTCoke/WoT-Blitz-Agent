@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""导出客户端 UI「单图」元素（国家旗帜、勋章、技能图标……）：DVPL 剥壳即裸 webp。
+"""导出客户端 UI 图标（单图或车顶命中图集帧）。
 
-**不需要重编码**：本机客户端这些资源都是 `*.packed.webp.dvpl`，DVPL 壳里就是
+**单图无需重编码**：本机客户端资源为 `*.packed.webp.dvpl`，DVPL 壳里就是
 RIFF/WEBP 裸字节（VP8X，含 alpha），校验 CRC/长度后原样落盘。图集（`texture0.packed.webp.dvpl`
-+ `*.txt.dvpl` 切片描述，如 `InventoryIcons/`、`DamagedModules/`）不是单图，**不在本工具
-范围**——需要切片的消费方另走图集解析（见 docs/game-data-sources.md §2.6）。
++ `*.txt.dvpl` 切片描述）由 `battle-damage` 使用 Pillow 保留原像素与画布偏移，输出无损 WebP。
 
 资源组（显式白名单，不做目录猜测）：
 
+  * `battle-damage` `Gfx/UI/DamagedModules`  模块／乘员的黄红状态图标（2x 图集切片）
   * `flags`        `Gfx/Lobby/flags`         国家/子国家旗帜（9 国 + 7 子国家 + gold；
                                               9 种角色前缀，UI 绑定见下）
   * `medals`       `Gfx/Lobby/medals`        勋章/奖励图（180 个资源）
@@ -44,6 +44,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import json
 import os
 import pathlib
@@ -66,6 +67,7 @@ GAME_DIR_CANDIDATES = [
 ]
 
 GROUP_DIRS = {
+    "battle-damage": "Gfx/UI/DamagedModules",
     "flags": "Gfx/Lobby/flags",
     "medals": "Gfx/Lobby/medals",
     "crew-skills": "Gfx/UI/CrewSkillIcons",
@@ -75,6 +77,24 @@ GROUP_DIRS = {
 }
 
 SUFFIX = ".packed.webp.dvpl"
+FRAME_SUFFIX = ".txt.dvpl"
+BATTLE_DAMAGE_FRAMES = {
+    # The atlases contain neutral frames first, followed by the yellow and red frames.
+    "DamagedModulesDamageTankIcon": {
+        "ammo-rack": (7, 14), "fuel": (8, 15), "gun": (9, 16), "tracks": (10, 17),
+        "triplex": (11, 18), "engine": (12, 19), "tower": (13, 20),
+    },
+    "DamagedModulesDamageCrew": {
+        "loader": (5, 10), "radioman": (6, 11), "driver": (7, 12),
+        "gunner": (8, 13), "commander": (9, 14),
+    },
+}
+BATTLE_DAMAGE_SPRITES = {
+    f"{icon}-{variant}": (f"{descriptor}@2x{FRAME_SUFFIX}", frame)
+    for descriptor, icons in BATTLE_DAMAGE_FRAMES.items()
+    for icon, frames in icons.items()
+    for variant, frame in zip(("damaged", "destroyed"), frames)
+}
 
 
 class UiAssetError(ValueError):
@@ -141,6 +161,8 @@ def collect(group: str, data_root: pathlib.Path) -> list[str]:
     DLC 微更新可能**覆盖**同名文件或**新增**文件（见 docs/game-data-sources.md §5.4），
     因此枚举必须同时扫描 `packs/<组目录>`，不能只看 `Data/`。
     """
+    if group == "battle-damage":
+        return sorted(BATTLE_DAMAGE_SPRITES)
     rels: set[str] = set()
     base = data_root / GROUP_DIRS[group]
     if base.is_dir():
@@ -155,13 +177,42 @@ def collect(group: str, data_root: pathlib.Path) -> list[str]:
     return sorted(rels)
 
 
-def source_path(data_root: pathlib.Path, group: str, rel: str) -> pathlib.Path:
-    """客户端资源路径：`packs/<rel>` 优先，缺失回退 `Data/<rel>`（DLC 覆盖层契约）。"""
-    return client_path(data_root, f"{GROUP_DIRS[group]}/{rel}")
+def source_relative(group: str, rel: str) -> str:
+    if group == "battle-damage":
+        rel, _ = BATTLE_DAMAGE_SPRITES[rel]
+    return f"{GROUP_DIRS[group]}/{rel}"
 
 
 def out_relative(group: str, rel: str) -> pathlib.Path:
-    return pathlib.Path(group) / (rel[: -len(SUFFIX)] + ".webp")
+    return pathlib.Path(group) / (rel.removesuffix(SUFFIX) + ".webp")
+
+
+def _battle_damage_sprite(data_root: pathlib.Path, descriptor: pathlib.Path, frame: int, atlases: dict) -> bytes:
+    """Use the trimmed rectangle and its offset in the original client canvas."""
+    from PIL import Image
+
+    lines = decode_dvpl(descriptor.read_bytes()).decode("utf-8").splitlines()
+    if len(lines) < 5 or lines[0] != "1" or int(lines[3]) != len(lines) - 4 or not 0 <= frame < len(lines) - 4:
+        raise UiAssetError(f"invalid descriptor or frame {frame}: {descriptor.name}")
+    atlas_name = lines[1]
+    if pathlib.PureWindowsPath(atlas_name).name != atlas_name or not atlas_name.endswith(".packed.webp"):
+        raise UiAssetError(f"invalid texture name: {lines[1]}")
+    width, height = map(int, lines[2].split())
+    x, y, w, h, ox, oy, texture = map(int, lines[4 + frame].split()[:7])
+    if (texture != 0 or min(x, y, ox, oy) < 0 or min(w, h) <= 0
+            or ox + w > width or oy + h > height):
+        raise UiAssetError(f"invalid sprite frame: {descriptor.name}")
+    atlas = client_path(data_root, f"{GROUP_DIRS['battle-damage']}/{atlas_name}.dvpl")
+    if atlas not in atlases:
+        atlases[atlas] = Image.open(io.BytesIO(decode_dvpl(atlas.read_bytes()))).convert("RGBA")
+    image = atlases[atlas]
+    if x + w > image.width or y + h > image.height:
+        raise UiAssetError(f"sprite outside atlas: {descriptor.name}")
+    canvas = Image.new("RGBA", (width, height))
+    canvas.paste(image.crop((x, y, x + w, y + h)), (ox, oy))
+    buffer = io.BytesIO()
+    canvas.save(buffer, format="WEBP", lossless=True, exact=True)
+    return buffer.getvalue()
 
 
 def _sha256(path: pathlib.Path) -> str:
@@ -204,19 +255,25 @@ def run(groups: list[str], data_root: pathlib.Path, out: pathlib.Path,
         "finished": False,
     }
     status_path = out / "_export_status.json"
+    atlases: dict = {}
     for group in groups:
         entries: list[dict] = []
         failure_reasons: list[str] = []
         counts = {"done": 0, "unchanged": 0, "failed": 0}
         for rel in collect(group, data_root):
-            rel_src = f"{GROUP_DIRS[group]}/{rel}"
+            rel_src = source_relative(group, rel)
             rel_out = out_relative(group, rel)
-            src = source_path(data_root, group, rel)
+            src = client_path(data_root, rel_src)
             overlay = packs_dir() is not None and src.is_relative_to(packs_dir())
             try:
-                data = decode_dvpl(src.read_bytes())
-                width, height = webp_dimensions(data)
                 base_entry = {"src": rel_src, "out": rel_out.as_posix()}
+                if group == "battle-damage":
+                    _, frame = BATTLE_DAMAGE_SPRITES[rel]
+                    data = _battle_damage_sprite(data_root, src, frame, atlases)
+                    base_entry["frame"] = frame
+                else:
+                    data = decode_dvpl(src.read_bytes())
+                width, height = webp_dimensions(data)
                 if overlay:
                     base_entry["overlay"] = True
                 if list_only:
@@ -270,7 +327,7 @@ def run(groups: list[str], data_root: pathlib.Path, out: pathlib.Path,
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="导出客户端 UI 单图元素（DVPL 剥壳裸 webp）",
+        description="导出客户端 UI 图标（原图与车顶命中提示图集帧）",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="资源组: " + ", ".join(sorted(GROUP_DIRS)),
     )

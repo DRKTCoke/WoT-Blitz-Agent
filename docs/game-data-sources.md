@@ -29,6 +29,7 @@
 | `data/tanks.pb` 坦克数据库 | 本机客户端解包编码（`tools/extract_vehicles.py` → `tools/emit_vehicle_pb.py` + 补充表；BlitzKit 降为对照校验源） | ✅ 完全 | §2.2 |
 | `data/models.pb` 模型定义 | 同上（同批） | ✅ 完全 | §2.3 |
 | `data/cache/models/{id}/*.glb` | **本机客户端**（`tools/export_tank_glb.py` 自产；BlitzKit CDN 仅缺失兜底） | ✅ 已实现并接线 | §2.4 |
+| `glb/{tank_id}/track_damage.glb` | 对应游戏版本的客户端 SC2/SCG，精确选择 `chassis_track_crash_L` 和 `chassis_track_crash_R`。沿用 WotbTools 正常车模坐标、LOD0 与材质 | 可选，`export_tank_glb.py --track-damage-only` 可独立补导 | 11.22.0 本地候选 742 辆 |
 | `data/cache/tank_images/{id}.webp` | **本机客户端**（`tools/export_tank_icons.py` 剥壳字节；BlitzKit 仅缺失兜底） | ✅ 已实现并接线 | §2.5 |
 | `data/game_data/{id}.json` 装甲/碰撞盒 | 本机客户端 DVPL | — | §2.2/§2.3 |
 | `data/tank_cache.json` | `tanks.pb` 派生（纯本地，**不经 WG API**） | ✅ 随 pb | — |
@@ -651,7 +652,13 @@ play_wpn_{small|mid|main|large|huge|huge_extra|auto}_3p
 
 ### 2.9 UI 单图元素 ← 客户端 Gfx（国家旗帜 / 勋章 / 技能图标，2026-11-25）
 
-**形态**：下列资源全部是 `*.packed.webp.dvpl`，DVPL 壳内就是 RIFF/WEBP 裸字节
+**模块与乘员状态**：`tools/export_ui_elements.py --group battle-damage` 使用客户端
+`Gfx/UI/DamagedModules/` 下的 `DamagedModulesDamageTankIcon@2x` 与
+`DamagedModulesDamageCrew@2x` 图集。保留黄色受损帧、红色损坏帧的原像素和透明画布偏移，
+输出到 `ui/battle-damage/{部件}-damaged.webp` 与 `{部件}-destroyed.webp`。
+两侧履带共用一组图标，各乘员角色保留原图形。
+
+**其他资源形态**：下列资源是 `*.packed.webp.dvpl`，DVPL 壳内就是 RIFF/WEBP 裸字节
 （VP8X，含 alpha）——**剥壳即得、无需重编码**，与 §2.5 坦克封面同一口径
 （DVPL 校验契约见 §5.3）。`@2x` 是客户端独立资源，按原名保留。**枚举与读取经 DLC
 覆盖层**（`%LOCALAPPDATA%/wotblitz/packs` 优先，见 §5.4）：本机 11.21.0_1 实测 2 个

@@ -784,6 +784,12 @@ pub struct PlaybackData {
     /// rawState 0=无新负面 1=受损 2=critical。契约 additive：消费方忽略未知键。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub module_damage_events: Vec<combat::ModuleDamageEvent>,
+    /// Confirmed public module auto-repair completions and their corresponding failure.
+    #[serde(default, alias = "track_repair_events", skip_serializing_if = "Vec::is_empty")]
+    pub module_repair_events: Vec<combat::ModuleRepairEvent>,
+    /// Recorded countdown samples for each disabled module (Avatar method 19).
+    #[serde(default, alias = "track_repair_progress", skip_serializing_if = "Vec::is_empty")]
+    pub module_repair_progress: Vec<combat::ModuleRepairProgress>,
     /// 逐次掉血事件（method1 血量链；含攻击者/原因/掉血量）——战斗日志的 damage 类，
     /// 与 blitzinfo 的 ev-damage 同语义。契约 additive：消费方忽略未知键。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1127,6 +1133,15 @@ pub fn attach_packet_evidence(data: &mut PlaybackData, packets: &[(u32, f32, &[u
             ..ev
         })
         .collect();
+    data.module_repair_events = crate::replay::combat::collect_module_repairs(packets, &data.consumables)
+        .into_iter()
+        .map(|ev| combat::ModuleRepairEvent {
+            broken_at: r2(ev.broken_at),
+            clock: r2(ev.clock),
+            ..ev
+        })
+        .collect();
+    data.module_repair_progress = combat::collect_module_repair_progress(packets);
     data.markers = crate::replay::combat::collect_battle_markers(packets)
         .into_iter()
         .map(|mut ev| {
@@ -1475,6 +1490,8 @@ pub fn from_model(
         notifications: Vec::new(),
         chat_events: Vec::new(), // 原始包证据：attach_packet_evidence 回填
         module_damage_events: Vec::new(),
+        module_repair_events: Vec::new(),
+        module_repair_progress: Vec::new(),
         damage_events: damage_events(model),
         markers: Vec::new(), // 原始包证据：attach_packet_evidence 回填
         supremacy_bases: model
