@@ -18,7 +18,8 @@
    `SuspensionTrackComponent` 三件。**车体不在其中**——车体吃回放记录位姿。
 2. **逐车悬挂数据是现成的**（旧结论「悬挂参数三处全查空」不成立，复核见 §四）：
    `Data/3d/Tanks/Parameters/<nation>/<stem>.yaml` 的 `suspension:` 块，本机 730/764 辆有；
-   含逐轮数组（`wheels`）、履带折线（`left/rightTrackChain(s)`）、弯曲/铺放系数。
+   含逐轮数组（`wheels`；**11.22 起 7 辆改 `physicalWheels`**，见 §3.2）、履带折线
+   （`left/rightTrackChain(s)`）、弯曲/铺放系数。
 3. **逐轮几何（半径/连杆/枢轴）不 authored**：由 `SuspensionGenerator`（`GenerateSuspensionSegments`
    / `GenerateWheelsClosestUpperPoints` / `GenerateUpperPointsSupportWheels`）与
    `SuspensionUtils::GetSuspensionWheelsInfo` 从模型节点现算；履带形变是"chunk"（`TrackChunkGenerator`）。
@@ -162,6 +163,17 @@ RTTI 类型名（`.?AV…@@`，均为字符串位置）：
   SPHT（11 轮/侧）是最干净的样本：`flag` 与模型几何逐一对上（见 §六.2）。
 - 空块合法：`other/Oth10_WarDuck` 的 `wheels` 为空（0 记录）而模型仍有轮节点 ⇒ 消费端
   必须 fail-closed 按"无 authored 悬挂"处理。
+
+**11.22 起的新载体 `physicalWheels`（同一数据，逐轮 flow 列表）**：11.22 客户端对 7 辆
+（`Ch17_WZ131_1_WZ132` / `S16_Kranvagn` / `PzVIB_Tiger_II` / `E-100` / `A124_T54E2` /
+`GB144_Cutter` / `A201_Jezevec`）把 `suspension.wheels` 的 base64 块换成
+`physicalWheels: [{down, movable, outside, trackIndex, trackOffset, up}, …]`（行内 flow
+列表，仍在 `suspension:` 段内）。与旧记录的逐项对应（同车 11.21 ↔ 11.22 逐轮比对一致；
+Tiger II 一处 `0.07 → 0` 属客户端数值修正）：`flag = movable ? 1 : 0`、`a = up`、
+`b = down`。**`outside`/`trackIndex`/`trackOffset` 在 11.22 全量语料恒 `false/0/0`**——
+内外侧/多履带分组语义未取证，导出器**非零即 fail-closed**（不猜分组）。解析见
+`tools/export_tank_suspension.parse_physical_wheels`，回归
+`tools/test_parse_physical_wheels.py`。
 
 **`leftTrackChains` / `rightTrackChains`：`{ 段序号: 折线 }`，折线每点 12 B = `{f32 x, f32 y, u32 flag}`**
 

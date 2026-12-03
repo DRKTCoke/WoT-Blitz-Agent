@@ -18,13 +18,14 @@
 // 用法：node scripts/serve_asset_pack.mjs [port] [packDir] [datasetsDir] [diffsDir]
 //   默认：node scripts/serve_asset_pack.mjs 8123 release/asset_pack release/datasets release/diffs
 import { createReadStream, existsSync, statSync } from 'node:fs'
-import { createServer } from 'node:http'
+import { createServer, request } from 'node:http'
 import { extname, join, normalize, resolve, sep } from 'node:path'
 
 const port = Number(process.argv[2] || 8123)
 const root = resolve(process.argv[3] || 'release/asset_pack')
 const datasetsRoot = resolve(process.argv[4] || 'release/datasets')
 const diffsRoot = resolve(process.argv[5] || 'release/diffs')
+const comparePort = Number(process.env.WOTB_VERSION_COMPARE_PORT || 8135)
 const catalogPath = resolve(datasetsRoot, '..', 'versions.json')
 
 const TYPES = {
@@ -35,6 +36,16 @@ const TYPES = {
 
 function isInside(base, file) {
   return file === base || file.startsWith(base + sep)
+}
+
+function respondAssetError(res, urlPath, error) {
+  if (res.destroyed) return
+  if (res.headersSent) { res.destroy(); return }
+  const status = ['ENOENT', 'ENOTDIR', 'EISDIR'].includes(error?.code) || !error ? 404
+    : ['EACCES', 'EPERM'].includes(error.code) ? 403 : 500
+  if (error && status !== 404) console.error(`asset read failed: ${urlPath}`, error)
+  res.writeHead(status, { 'Access-Control-Allow-Origin': '*' })
+  res.end(status === 404 ? 'not found: ' + urlPath : 'asset unavailable: ' + urlPath)
 }
 
 /** 请求路径 → 磁盘文件；未知 dataset / 目录穿越一律 null。 */
@@ -62,24 +73,48 @@ function resolveUrl(urlPath) {
 }
 
 createServer((req, res) => {
-  const urlPath = decodeURIComponent((req.url || '/').split('?')[0])
-  const file = resolveUrl(urlPath)
-  if (!file || !existsSync(file) || !statSync(file).isFile()) {
-    res.writeHead(404, { 'Access-Control-Allow-Origin': '*' })
-    res.end('not found: ' + urlPath)
+  if (req.url?.startsWith('/compare/v1/')) {
+    const upstream = request({ host: '127.0.0.1', port: comparePort, path: req.url, method: req.method }, response => {
+      res.writeHead(response.statusCode, { ...response.headers, 'Access-Control-Allow-Origin': '*' })
+      response.on('error', () => res.destroy())
+      response.pipe(res)
+    })
+    upstream.on('error', () => {
+      if (res.destroyed) return
+      if (res.headersSent) { res.destroy(); return }
+      res.writeHead(503, { 'Access-Control-Allow-Origin': '*', 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ error: 'Local version comparison service is unavailable' }))
+    })
+    res.on('close', () => upstream.destroy())
+    upstream.end()
     return
   }
-  const size = statSync(file).size
+  const urlPath = decodeURIComponent((req.url || '/').split('?')[0])
+  const file = resolveUrl(urlPath)
+  let stat
+  try {
+    stat = file && statSync(file, { throwIfNoEntry: false })
+  } catch (error) {
+    respondAssetError(res, urlPath, error)
+    return
+  }
+  if (!stat?.isFile()) { respondAssetError(res, urlPath); return }
   const ext = extname(file).toLowerCase()
-  res.writeHead(200, {
-    'Content-Type': TYPES[ext] || 'application/octet-stream',
-    'Content-Length': size,
-    'Access-Control-Allow-Origin': '*',
-    'Accept-Ranges': 'bytes',
-    'Cache-Control': 'no-cache',
+  const stream = createReadStream(file)
+  res.on('close', () => stream.destroy())
+  stream.on('error', error => respondAssetError(res, urlPath, error))
+  stream.once('open', () => {
+    if (res.destroyed) return
+    res.writeHead(200, {
+      'Content-Type': TYPES[ext] || 'application/octet-stream',
+      'Content-Length': stat.size,
+      'Access-Control-Allow-Origin': '*',
+      'Accept-Ranges': 'bytes',
+      'Cache-Control': 'no-cache',
+    })
+    if (req.method === 'HEAD') { res.end(); return }
+    stream.pipe(res)
   })
-  if (req.method === 'HEAD') { res.end(); return }
-  createReadStream(file).pipe(res)
 }).listen(port, '127.0.0.1', () => {
   console.log(`asset pack: http://127.0.0.1:${port}/  (root=${root})`)
   console.log(`datasets:   http://127.0.0.1:${port}/v/<id>/  (datasetsDir=${datasetsRoot})`)

@@ -20,10 +20,14 @@ import pathlib
 import struct
 import sys
 import tempfile
+import xml.etree.ElementTree as ET
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 import version_diff as vd  # noqa: E402
+from asset_release import content_digest, manifest_sha256  # noqa: E402
+from serve_version_compare import Comparisons, RequestError  # noqa: E402
+from export_research_loadout import Components, export_module_kind  # noqa: E402
 
 
 def _sha(data: bytes) -> str:
@@ -169,6 +173,11 @@ def test_config_duplicate_is_unpaired() -> None:
     old = base_tank()["configs"][0]
     result = vd.diff_configs([old, dict(old)], [old])
     assert result["unpairedOld"], "重复 localId 必须进 unpaired，不能按下标配对"
+    assert not result["changed"] and not result["added"] and not result["removed"]
+    old_tank = {**base_tank(), "configs": [old, dict(old)]}
+    detail = vd.diff_tank("1", base_cache()["1"], base_cache()["1"], old_tank, base_tank(),
+                          {}, {}, None, None, {}, {})
+    assert detail["_schemaOnly"] and detail["unresolved"][0].startswith("configs.unpairedOld:")
 
 
 def test_shell_global_ids_only_is_ignored() -> None:
@@ -327,6 +336,179 @@ def test_build_pair_added_and_changed() -> None:
                    if item["status"] == "changed" for change in item["chips"])
 
 
+def test_build_pair_preserves_config_only_change() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        old = root / "old"
+        new = root / "new"
+        out = root / "out"
+        write_pack(old, dataset="a", release="a-r1", caches=base_cache(),
+                   tanks={"1": base_tank()}, modules=base_modules(), tree=base_tree(), maps={})
+        write_pack(new, dataset="b", release="b-r1", caches=base_cache(),
+                   tanks={"1": base_tank({"reload_time": 9.0})}, modules=base_modules(),
+                   tree=base_tree(), maps={})
+        entry = vd.build_pair(old, new, out, strict=True)
+        assert entry["counts"]["tanks"]["changed"] == 1
+        assert entry["counts"]["tanks"]["configChanged"] == 1
+        summary = vd.load_json(out / entry["path"] / "summary.json")
+        row, = summary["tanks"]
+        assert row["categories"] == ["firepower"]
+        chip, = row["chips"]
+        assert (chip["changePath"], chip["old"], chip["new"]) == ("reload_time", 8.3, 9.0)
+        detail = vd.load_json(out / entry["path"] / row["detail"])
+        change, = detail["configs"]["configs"][0]["changes"]
+        assert change == {"path": "reload_time", "category": "firepower", "old": 8.3, "new": 9.0}
+
+
+def test_live_comparison_binds_ordered_dataset_manifests() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        datasets = root / "datasets"
+        entries = []
+        for dataset, hp in (("a", 680), ("b", 700)):
+            pack = datasets / dataset
+            cache = base_cache()
+            cache["1"]["hp"] = hp
+            write_pack(pack, dataset=dataset, release=f"{dataset}-r1", caches=cache,
+                       tanks={"1": base_tank()}, maps={})
+            manifest = vd.load_json(pack / "manifest.json")
+            version = vd.load_json(pack / "version.json")
+            version.update(status="active", generated=manifest["generated"],
+                           manifest_sha256=manifest_sha256(pack), content_digest=content_digest(pack, manifest))
+            if dataset == "b":
+                version["variant"] = "test"
+            _write_json(pack / "version.json", version)
+            entries.append({"id": dataset, **version})
+        _write_json(root / "versions.json", {"schema": 1, "datasets": entries})
+        live = Comparisons(datasets)
+        forward = live.compare("a", "a-r1", "b", "b-r1")
+        reverse = live.compare("b", "b-r1", "a", "a-r1")
+        assert live.compare("a", "a-r1", "b", "b-r1") is forward
+        assert forward["summary.json"]["pair"]["to"]["variant"] == "test"
+        for result, before, after in ((forward, 680, 700), (reverse, 700, 680)):
+            assert result["tanks/1.json"]["changes"][0]["old"] == before
+            assert result["tanks/1.json"]["changes"][0]["new"] == after
+        try:
+            live.compare("a", "a-r0", "b", "b-r1")
+        except RequestError as error:
+            assert error.status == 409
+        else:
+            raise AssertionError("a stale catalog release must not be compared")
+        _write_json(datasets / "a" / "manifest.json", {"version": 1, "files": []})
+        try:
+            Comparisons(datasets).compare("a", "a-r1", "b", "b-r1")
+        except RequestError as error:
+            assert error.status == 409
+        else:
+            raise AssertionError("an altered manifest must not be compared")
+
+
+def test_build_pair_compares_each_vehicle_loadout() -> None:
+    def item(stem, **fields):
+        return {"stem": stem, "mode": "common", "name_en": stem, **fields}
+
+    target_rule = {"ids": ["ussr:T-34"], "tiers": {"min": 4, "max": 5}, "nations": ["ussr"]}
+    old_consumables = {"items": [item("unchanged"), item("clipExcluded", filter={"exclude": [{"extendedTags": ["clip"]}]})]}
+    new_consumables = {"items": [
+        item("unchanged", name_en="renamed"),
+        item("clipExcluded", filter={"exclude": [{"extendedTags": ["clip"]}]}),
+        item("targeted", filter={"include": [target_rule]}),
+        item("excluded", filter={"include": [target_rule], "exclude": [{"ids": ["1"]}]}),
+        item("ability", isAbility=True), item("specialMode", mode="madgames"),
+    ]}
+    entry = {**base_modules()[0], "consumableSlots": 3, "provisionSlots": 3}
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        cases = (
+            ("old", old_consumables, [item("food")], ["rammer"], {}),
+            ("new", new_consumables, [], ["rammer", "optics"], {"is_burst": True}),
+        )
+        for side, consumables, provisions, devices, config in cases:
+            cache = base_cache()
+            cache.update(base_cache("2"))
+            doc = {"devices": [item(stem) for stem in devices],
+                   "presets": {"defaultPreset": [{"left": stem} for stem in devices]}}
+            write_pack(root / side, dataset=side, release=side, caches=cache,
+                       tanks={"1": base_tank(config), "2": base_tank()},
+                       modules=[entry, {**entry, "tankId": 2, "name": "Other"}],
+                       maps={},
+                       extra_files={"research/consumables.json": consumables,
+                                    "research/provisions.json": {"items": provisions}, "research/devices.json": doc})
+        out = root / "out"
+        pair = vd.build_pair(root / "old", root / "new", out, strict=True)
+        summary = vd.load_json(out / pair["path"] / "summary.json")
+        assert pair["counts"]["tanks"]["changed"] == 2
+        assert all("loadout" in row["categories"] for row in summary["tanks"])
+        for row in summary["tanks"]:
+            detail = vd.load_json(out / pair["path"] / row["detail"])
+            loadout = {change["path"]: change for change in detail["changes"] if change["category"] == "loadout"}
+            expected = {"loadout.devices.optics", "loadout.provisions.food"}
+            if row["id"] == 1:
+                expected.update({"loadout.consumables.targeted", "loadout.consumables.clipExcluded"})
+                assert loadout["loadout.consumables.targeted"]["new"]["stem"] == "targeted"
+                assert loadout["loadout.consumables.clipExcluded"]["new"] is None
+            assert loadout.keys() == expected
+            assert loadout["loadout.provisions.food"]["old"]["stem"] == "food"
+
+
+def test_item_details_preserve_values_and_name_filter_membership() -> None:
+    def item(ids, power):
+        return {"id": 29, "stem": "reload", "icon": "reload", "name_en": "Reload boost",
+                "filter": {"include": [{"ids": ids, "nations": ["france"]}]}, "script": {"power": power}}
+
+    old = {"consumables": {"items": [item(["france:A", "france:B"], 10)]}}
+    new = {"consumables": {"items": [item(["france:B", "france:C"], 12)]}}
+    _, details = vd.diff_items(old, new, {"france:A": "A"}, {"france:C": "C"})
+    rule, power = details["consumables"]
+    assert rule["field"] == "filter.include" and rule["item"]["icon"] == "reload"
+    assert rule["vehicles"] == {"removed": [{"id": "france:A", "name": "A"}],
+                                "added": [{"id": "france:C", "name": "C"}]}
+    assert (power["field"], power["old"], power["new"]) == ("script.power", 10, 12)
+    new["consumables"]["items"][0]["filter"]["include"][0]["nations"] = ["uk"]
+    _, details = vd.diff_items(old, new, {}, {})
+    rule = details["consumables"][0]
+    assert "vehicles" not in rule and rule["new"][0]["nations"] == ["uk"]
+
+
+def test_voiceover_tag_is_not_a_research_change() -> None:
+    assert not vd.diff_research({"tags": ["collectible"]}, {"tags": ["no_voiceover", "collectible"]}, {}, {})["changed"]
+    changes = vd.diff_research({"tags": []}, {"tags": ["no_voiceover", "collectible"]}, {}, {})["changes"]
+    assert len(changes) == 1 and changes[0]["new"] == ["collectible"]
+
+
+def test_flat_cache_armor_reaches_tank_summary() -> None:
+    old = base_cache()["1"]
+    new = {**old, "armor": {**old["armor"], "hull_sides": 65}}
+    detail = vd.diff_tank("1", old, new, None, None, {}, {}, None, None, {}, {})
+    assert detail["categories"] == ["armor"]
+    assert detail["chips"] == [{"path": "armor.hull.sides", "old": 50, "new": 65}]
+
+
+def test_gun_health_exports_and_reaches_tank_summary() -> None:
+    root = ET.fromstring("<tank><turrets0><turret><guns><gun>shared</gun></guns></turret></turrets0></tank>")
+    with tempfile.TemporaryDirectory() as tmp:
+        components = Components(pathlib.Path(tmp))
+        components.shared["guns"]["gun"] = ET.fromstring("<gun><maxHealth>700</maxHealth></gun>")
+        old = {"turrets": export_module_kind(root, "turrets", components, {}, {}, "other")}
+        inline = root.find("./turrets0/turret/guns/gun")
+        ET.SubElement(inline, "maxHealth").text = "100000"
+        ET.SubElement(inline, "maxHealth").text = "999999"
+        new = {"turrets": export_module_kind(root, "turrets", components, {}, {}, "other")}
+
+    cache = base_cache()["1"]
+    detail = vd.diff_tank("1", cache, cache, None, None, {}, {}, old, new, {}, {})
+    change, = detail["changes"]
+    assert change["path"].startswith("research.gun:") and change["path"].endswith(".stats.maxHealth")
+    assert (change["old"], change["new"], change["category"]) == (700, 999999, "survivability")
+    assert "survivability" in detail["categories"]
+    assert not detail["research"]["changes"]
+    assert detail["chips"] == [{"path": change["path"], "old": 700, "new": 999999}]
+
+    old["turrets"][0]["guns"][0]["stats"].pop("maxHealth")
+    legacy = vd.diff_research(old, new, {}, {})
+    assert not legacy["changed"] and legacy["schema"]["added"] == {"stats.maxHealth": 1}
+
+
 def test_config_chip_carries_structured_path_and_identity():
     configs = {
         "configs": [{
@@ -419,6 +601,363 @@ def test_config_added_produces_changed_tank():
         assert any(chip["path"] == "configs" for chip in detail["chips"])
 
 
+def write_appearance(root: pathlib.Path, family: str, files: dict) -> None:
+    """把外观文件写进 pack 并登记 manifest（键相对 family 目录）。"""
+    manifest = vd.load_json(root / "manifest.json")
+    entries = {entry["path"]: entry for entry in manifest["files"]}
+    for rel, data in files.items():
+        raw = data if isinstance(data, bytes) else json.dumps(data, ensure_ascii=False).encode("utf-8")
+        path = root / family / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(raw)
+        key = f"{family}/{rel}"
+        entries[key] = {"path": key, "bytes": len(raw), "sha256": _sha(raw)}
+    manifest["files"] = [entries[key] for key in sorted(entries)]
+    _write_json(root / "manifest.json", manifest)
+
+
+def attachment_part(anchor: str, file: str = "parts/part.glb", *,
+                     slot: str = "SlotType1", item: str = "EmoBox",
+                     states: dict | None = None) -> dict:
+    part = {"slot": slot, "item": item, "anchor": anchor,
+            "matrix": [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0,
+                       0.0, 0.0, 1.0, 0.0, float(len(anchor)), 0.0, 0.0, 1.0],
+            "hangarOnly": False, "source": "~res:/3d/Tanks/Customization/EmoBox.sc2",
+            "file": file}
+    if states:
+        part["states"] = states
+    return part
+
+
+def write_attachments(root: pathlib.Path, *, dataset: str, release: str, placement: dict,
+                      parts: dict[str, bytes], key: str = "set_emobox") -> None:
+    write_pack(root, dataset=dataset, release=release, caches=base_cache(),
+               tanks={"1": base_tank()}, maps={})
+    item = {"key": key, "id": 7, "group": "legendary", "kind": ["customization"],
+            "names": {"en": {"name": "What's-in-the-Box?"}, "zh-Hans": {"name": "百变魔术箱"}},
+            "tankIds": [1], "placements": {"1": placement}}
+    write_appearance(root, "attachments", {
+        "index.json": {"schema": 1, "items": [item]},
+        "effects/index.json": {"schema": 1, "scenes": {}, "clips": {}, "sprites": {},
+                               "items": {key: []}},
+        **{name: data for name, data in parts.items()},
+    })
+
+
+def camouflage_item(key: str, *, kind: list[str] | None = None,
+                    tank_ids: list[int] | None = None) -> dict:
+    return {"key": key, "id": 1, "group": "standard", "kind": kind or ["summer"],
+            "names": {"en": {"name": key}, "zh-Hans": {"name": key}},
+            "tankIds": tank_ids if tank_ids is not None else [1]}
+
+
+def camouflage_catalog_item(key: str, appearance: dict | None, registration: dict | None = None) -> dict:
+    return {"key": key, "id": 1, "appearance": appearance, "registration": registration or [{"id": "1"}]}
+
+
+def write_camouflage(root: pathlib.Path, *, dataset: str, release: str, items: list[dict],
+                     catalog_items: list[dict], patterns: dict[str, str],
+                     masks: dict[str, str] | None = None,
+                     media: dict[str, bytes] | None = None) -> None:
+    write_pack(root, dataset=dataset, release=release, caches=base_cache(),
+               tanks={"1": base_tank()}, maps={})
+    files = {
+        "index.json": {"schema": 1, "catalog": "catalog.json", "patterns": "patterns.json",
+                       "masks": "masks.json", "items": items},
+        "catalog.json": {"items": catalog_items},
+        "patterns.json": {ref: {"file": file, "decoder": "DXT1", "source": f"{ref}.dds",
+                                "size": [4, 4]} for ref, file in patterns.items()},
+        "masks.json": {ref: {"file": file, "decoder": "PVR3", "size": [4, 4],
+                             "pngChannels": {"decalmask": "A"}}
+                       for ref, file in (masks or {}).items()},
+    }
+    for file in (*patterns.values(), *(masks or {}).values()):
+        files[file] = (media or {}).get(file, b"png:" + file.encode())
+    write_appearance(root, "camouflage", files)
+
+
+def garage_scene(scene_id: str, **overrides) -> dict:
+    scene = {"id": scene_id, "names": {"en": f"Garage {scene_id}", "zh-Hans": f"车库 {scene_id}"},
+             "source": f"3d/Maps/{scene_id}.sc2", "file": f"{scene_id}/scene.glb",
+             "environmentFile": f"{scene_id}/environment.webp",
+             "preview": f"{scene_id}/preview.webp",
+             "anchor": {"pointNumber": 1, "translation": [0, 0, 0]},
+             "spawnPoints": [{"pointNumber": 1, "translation": [0, 0, 0]}],
+             "lighting": {"version": 1, "intensity": 1.0},
+             "missingTextures": []}
+    scene.update(overrides)
+    return scene
+
+
+def write_garage(root: pathlib.Path, *, dataset: str, release: str, scenes: list[dict],
+                 default: str, media: dict[str, bytes] | None = None) -> None:
+    write_pack(root, dataset=dataset, release=release, caches=base_cache(),
+               tanks={"1": base_tank()}, maps={})
+    files = {"index.json": {"schema": 1, "default": default, "scenes": scenes}}
+    for scene in scenes:
+        for field in ("file", "environmentFile", "preview"):
+            path = scene[field]
+            files[path] = (media or {}).get(path, b"garage:" + path.encode())
+    write_appearance(root, "garage", files)
+
+
+def test_attachment_mounts_are_keyed_by_module_and_slot() -> None:
+    parts = {"parts/part.glb": b"glb-a", "parts/turret2.glb": b"glb-b"}
+    placement = {"parts": [
+        attachment_part("turret_01", "parts/part.glb"),
+        attachment_part("turret_02", "parts/turret2.glb"),
+    ]}
+    changed = {"parts": [
+        attachment_part("turret_01", "parts/part.glb"),
+        {**attachment_part("turret_02", "parts/turret2.glb"),
+         "matrix": [2.0] + attachment_part("turret_02")["matrix"][1:]},
+    ]}
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        old, new = root / "old", root / "new"
+        write_attachments(old, dataset="a", release="a-r1", placement=placement, parts=parts)
+        write_attachments(new, dataset="b", release="b-r1", placement=changed, parts=parts)
+        left = vd.attachment_snapshot(vd.load_json(old / "attachments/index.json"),
+                                      vd.load_json(old / "attachments/effects/index.json"),
+                                      vd.manifest_index(old))
+        mounts = left["set_emobox"]["mounts"]["1"]["parts"]
+        assert sorted(mounts) == ["turret_01/SlotType1", "turret_02/SlotType1"]
+        assert mounts["turret_02/SlotType1"]["anchor"] == "turret_02"
+        counts, details, availability, _ = vd.diff_appearance(
+            old, new, vd.manifest_index(old), vd.manifest_index(new))
+        assert availability["attachments"] == {"from": True, "to": True}
+        assert counts["attachments"]["changed"] == ["set_emobox"]
+        assert [row["field"] for row in details["attachments"]] == ["mounts"]
+
+
+def test_attachment_duplicate_mount_fails_closed() -> None:
+    placement = {"parts": [attachment_part("turret_01"), attachment_part("turret_01")]}
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp) / "pack"
+        write_attachments(root, dataset="a", release="a-r1", placement=placement,
+                          parts={"parts/part.glb": b"glb-a"})
+        try:
+            vd.attachment_snapshot(vd.load_json(root / "attachments/index.json"),
+                                   vd.load_json(root / "attachments/effects/index.json"),
+                                   vd.manifest_index(root))
+        except vd.DiffError as error:
+            assert "Duplicate attachment mount" in str(error)
+        else:
+            raise AssertionError("同模块同槽位重复必须 fail-closed")
+
+
+def test_attachment_states_and_partial_metadata() -> None:
+    states = {"garage": {"file": "parts/garage.glb"}, "battle": {"file": "parts/battle.glb"}}
+    placement = {"parts": [attachment_part("turret_01", "parts/garage.glb", states=states)]}
+    changed_states = {"garage": {"file": "parts/garage.glb"}, "battle": {"file": "parts/battle2.glb"}}
+    changed = {"parts": [attachment_part("turret_01", "parts/garage.glb", states=changed_states)]}
+    partial = {"parts": placement["parts"], "partial": True, "warnings": ["broken"]}
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        old, new, partial_pack = root / "old", root / "new", root / "partial"
+        parts = {"parts/garage.glb": b"garage", "parts/battle.glb": b"battle",
+                 "parts/battle2.glb": b"battle-2"}
+        write_attachments(old, dataset="a", release="a-r1", placement=placement, parts=parts)
+        write_attachments(new, dataset="b", release="b-r1", placement=changed, parts=parts)
+        write_attachments(partial_pack, dataset="c", release="c-r1", placement=partial, parts=parts)
+        snapshot = vd.attachment_snapshot(vd.load_json(old / "attachments/index.json"),
+                                          vd.load_json(old / "attachments/effects/index.json"),
+                                          vd.manifest_index(old))
+        previews = snapshot["set_emobox"]["previews"]
+        assert set(previews) == {"parts/garage.glb", "parts/battle.glb"}
+        counts, details, _, _ = vd.diff_appearance(
+            old, new, vd.manifest_index(old), vd.manifest_index(new))
+        assert [row["field"] for row in details["attachments"]] == ["previews"]
+        counts, details, _, _ = vd.diff_appearance(
+            old, partial_pack, vd.manifest_index(old), vd.manifest_index(partial_pack))
+        assert [row["field"] for row in details["attachments"]] == ["mounts"]
+        assert counts["attachments"]["changed"] == ["set_emobox"]
+
+
+def test_camouflage_tiles_resolve_through_patterns() -> None:
+    items = [camouflage_item("summer_camo")]
+    catalog = [camouflage_catalog_item("summer_camo", {
+        "texture": "ussr/ussr_s_01", "colorMap": "ussr/images_pbr/ussr_s_01_BC",
+        "alpha": 0.7})]
+    patterns = {"ussr/ussr_s_01": "patterns/ussr_s_01.png",
+                "ussr/images_pbr/ussr_s_01_BC": "patterns/ussr_s_01_BC.png"}
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        old, new = root / "old", root / "new"
+        write_camouflage(old, dataset="a", release="a-r1", items=items, catalog_items=catalog,
+                         patterns=patterns,
+                         media={"patterns/ussr_s_01.png": b"tile-a"})
+        write_camouflage(new, dataset="b", release="b-r1", items=items, catalog_items=catalog,
+                         patterns=patterns,
+                         media={"patterns/ussr_s_01.png": b"tile-b"})
+        counts, details, availability, _ = vd.diff_appearance(
+            old, new, vd.manifest_index(old), vd.manifest_index(new))
+        assert availability["camouflageAppearance"] == {"from": True, "to": True}
+        assert counts["camouflageAppearance"]["changed"] == ["summer_camo"]
+        assert [row["field"] for row in details["camouflageAppearance"]] == ["tiles"]
+        snapshot = vd.camouflage_snapshot(vd.load_json(old / "camouflage/index.json"),
+                                          vd.load_json(old / "camouflage/catalog.json"),
+                                          vd.load_json(old / "camouflage/patterns.json"),
+                                          vd.manifest_index(old))
+        assert snapshot["summer_camo"]["tiles"] == {
+            "ussr/ussr_s_01": _sha(b"tile-a"),
+            "ussr/images_pbr/ussr_s_01_BC": _sha(b"png:patterns/ussr_s_01_BC.png"),
+        }
+
+
+def test_camouflage_missing_pattern_binding_fails_closed() -> None:
+    catalog = [camouflage_catalog_item("summer_camo", {"texture": "ussr/missing"})]
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp) / "pack"
+        write_camouflage(root, dataset="a", release="a-r1",
+                         items=[camouflage_item("summer_camo")], catalog_items=catalog,
+                         patterns={"ussr/known": "patterns/known.png"})
+        try:
+            vd.appearance_catalog(root, vd.manifest_index(root), "camouflage")
+        except vd.DiffError as error:
+            assert "Missing camouflage pattern binding" in str(error)
+        else:
+            raise AssertionError("图案引用必须有 patterns.json 绑定")
+
+
+def test_camouflage_duplicate_registration_fails_closed() -> None:
+    duplicate = [camouflage_item("summer_camo"), camouflage_item("summer_camo")]
+    catalog = [camouflage_catalog_item("summer_camo", {"texture": "tile/a"})]
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp) / "pack"
+        write_camouflage(root, dataset="a", release="a-r1", items=duplicate,
+                         catalog_items=catalog, patterns={"tile/a": "patterns/a.png"})
+        try:
+            vd.appearance_catalog(root, vd.manifest_index(root), "camouflage")
+        except vd.DiffError as error:
+            assert "Duplicate camouflage identifiers" in str(error)
+        else:
+            raise AssertionError("重复涂装注册键必须 fail-closed")
+
+
+def test_camouflage_excludes_customization_registrations() -> None:
+    items = [camouflage_item("summer_camo"), camouflage_item("set_light", kind=["customization"])]
+    catalog = [camouflage_catalog_item("summer_camo", {"texture": "tile/a"}),
+               camouflage_catalog_item("set_light", None)]
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp) / "pack"
+        write_camouflage(root, dataset="a", release="a-r1", items=items, catalog_items=catalog,
+                         patterns={"tile/a": "patterns/a.png"})
+        snapshot = vd.appearance_catalog(root, vd.manifest_index(root), "camouflage")
+        assert sorted(snapshot) == ["summer_camo"]
+
+
+def test_camouflage_resource_tables_report_texture_changes() -> None:
+    items = [camouflage_item("summer_camo")]
+    catalog = [camouflage_catalog_item("summer_camo", {"texture": "tile/a"})]
+    patterns = {"tile/a": "patterns/a.png", "tile/unused": "patterns/unused.png"}
+    old_masks = {"3d/Tanks/USSR/CamouflageMasks/T-34_CM.dx11.pvr.dvpl": "masks/old.png"}
+    new_masks = {"3d/Tanks/USSR/CamouflageMasks/T-34_CM.dx11.pvr.dvpl": "masks/new.png",
+                 "3d/Tanks/USSR/CamouflageMasks/T-34_2_CM.dx11.pvr.dvpl": "masks/added.png"}
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        old, new = root / "old", root / "new"
+        media = {"patterns/a.png": b"same", "patterns/unused.png": b"same",
+                 "masks/old.png": b"mask-old", "masks/new.png": b"mask-new",
+                 "masks/added.png": b"mask-added"}
+        write_camouflage(old, dataset="a", release="a-r1", items=items, catalog_items=catalog,
+                         patterns=patterns, masks=old_masks, media=media)
+        write_camouflage(new, dataset="b", release="b-r1", items=items, catalog_items=catalog,
+                         patterns=patterns, masks=new_masks, media=media)
+        counts, details, _, resources = vd.diff_appearance(
+            old, new, vd.manifest_index(old), vd.manifest_index(new))
+        assert counts["camouflageAppearance"]["changed"] == []
+        assert not details.get("camouflageAppearance")
+        table = resources["camouflageAppearance"]["masks"]
+        assert table["changed"] == ["3d/Tanks/USSR/CamouflageMasks/T-34_CM.dx11.pvr.dvpl"]
+        assert table["added"] == ["3d/Tanks/USSR/CamouflageMasks/T-34_2_CM.dx11.pvr.dvpl"]
+        assert resources["camouflageAppearance"]["patterns"]["changed"] == []
+
+
+def test_garage_default_lighting_and_media() -> None:
+    old_scenes = [garage_scene("hangar_main_2022"), garage_scene("hangar_platoon22")]
+    new_scenes = [garage_scene("hangar_main_2022"),
+                  garage_scene("hangar_platoon22",
+                               lighting={"version": 1, "intensity": 2.0},
+                               missingTextures=["~res:/Gfx/missing.tex"])]
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        old, new = root / "old", root / "new"
+        write_garage(old, dataset="a", release="a-r1", scenes=old_scenes,
+                     default="hangar_main_2022")
+        write_garage(new, dataset="b", release="b-r1", scenes=new_scenes,
+                     default="hangar_platoon22",
+                     media={"hangar_main_2022/environment.webp": b"environment-2"})
+        counts, details, availability, _ = vd.diff_appearance(
+            old, new, vd.manifest_index(old), vd.manifest_index(new))
+        assert availability["garages"] == {"from": True, "to": True}
+        assert counts["garages"]["changed"] == ["hangar_main_2022", "hangar_platoon22"]
+        fields = {}
+        for row in details["garages"]:
+            fields.setdefault(row["id"], set()).add(row["field"])
+        assert fields["hangar_main_2022"] == {"default", "environment"}
+        assert {"lighting", "missingTextures", "default"} <= fields["hangar_platoon22"]
+        main_row = next(row for row in details["garages"]
+                        if row["id"] == "hangar_main_2022" and row["field"] == "default")
+        assert main_row["old"] is True and main_row["new"] is False
+
+
+def test_appearance_single_side_baseline_is_unavailable() -> None:
+    items = [camouflage_item("summer_camo")]
+    catalog = [camouflage_catalog_item("summer_camo", {"texture": "tile/a"})]
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        with_pack = root / "with"
+        without = root / "without"
+        write_camouflage(with_pack, dataset="a", release="a-r1", items=items,
+                         catalog_items=catalog, patterns={"tile/a": "patterns/a.png"})
+        write_pack(without, dataset="b", release="b-r1", caches=base_cache(),
+                   tanks={"1": base_tank()}, maps={})
+        counts, details, availability, resources = vd.diff_appearance(
+            with_pack, without, vd.manifest_index(with_pack), vd.manifest_index(without))
+        assert availability["camouflageAppearance"] == {"from": True, "to": False}
+        assert "camouflageAppearance" not in counts
+        assert "camouflageAppearance" not in details
+        assert "camouflageAppearance" not in resources
+        assert availability["attachments"] == {"from": False, "to": False}
+        assert availability["garages"] == {"from": False, "to": False}
+
+
+def test_appearance_self_compare_is_empty() -> None:
+    items = [camouflage_item("summer_camo")]
+    catalog = [camouflage_catalog_item("summer_camo", {"texture": "tile/a"})]
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp) / "pack"
+        write_camouflage(root, dataset="a", release="a-r1", items=items,
+                         catalog_items=catalog, patterns={"tile/a": "patterns/a.png"},
+                         masks={"mask/a": "masks/a.png"})
+        counts, details, availability, resources = vd.diff_appearance(
+            root, root, vd.manifest_index(root), vd.manifest_index(root))
+        assert not any(any(status for status in summary.values()) for summary in counts.values())
+        assert not details
+        assert not any(any(table.values()) for family in resources.values()
+                       for table in family.values())
+
+
+def test_build_pair_emits_appearance_contract() -> None:
+    placement = {"parts": [attachment_part("turret_01"), attachment_part("turret_02")]}
+    changed = {"parts": [attachment_part("turret_01"),
+                         attachment_part("turret_02", "parts/turret2.glb")]}
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        old, new, out = root / "old", root / "new", root / "out"
+        parts = {"parts/part.glb": b"glb-a", "parts/turret2.glb": b"glb-b"}
+        write_attachments(old, dataset="a", release="a-r1", placement=placement, parts=parts)
+        write_attachments(new, dataset="b", release="b-r1", placement=changed, parts=parts)
+        entry = vd.build_pair(old, new, out, strict=True)
+        summary = json.loads((out / entry["path"] / "summary.json").read_text(encoding="utf-8"))
+        items = json.loads((out / entry["path"] / "items.json").read_text(encoding="utf-8"))
+        assert summary["appearanceAvailability"]["attachments"] == {"from": True, "to": True}
+        assert summary["appearanceResources"] == items["appearanceResources"]
+        assert summary["itemChanges"]["attachments"][0]["field"] == "previews"
+        assert entry["counts"]["items"]["files"]["attachments"]["changed"] == 1
+
+
 def main() -> int:
     tests = [
         test_config_pairing_by_local_id,
@@ -433,9 +972,28 @@ def main() -> int:
         test_destructibles_health_vs_rename,
         test_lineage_validation,
         test_build_pair_added_and_changed,
+        test_build_pair_preserves_config_only_change,
+        test_live_comparison_binds_ordered_dataset_manifests,
+        test_build_pair_compares_each_vehicle_loadout,
+        test_item_details_preserve_values_and_name_filter_membership,
+        test_voiceover_tag_is_not_a_research_change,
+        test_flat_cache_armor_reaches_tank_summary,
+        test_gun_health_exports_and_reaches_tank_summary,
         test_config_chip_carries_structured_path_and_identity,
         test_config_added_produces_changed_tank,
         test_map_scenery_instance_counts,
+        test_attachment_mounts_are_keyed_by_module_and_slot,
+        test_attachment_duplicate_mount_fails_closed,
+        test_attachment_states_and_partial_metadata,
+        test_camouflage_tiles_resolve_through_patterns,
+        test_camouflage_missing_pattern_binding_fails_closed,
+        test_camouflage_duplicate_registration_fails_closed,
+        test_camouflage_excludes_customization_registrations,
+        test_camouflage_resource_tables_report_texture_changes,
+        test_garage_default_lighting_and_media,
+        test_appearance_single_side_baseline_is_unavailable,
+        test_appearance_self_compare_is_empty,
+        test_build_pair_emits_appearance_contract,
     ]
     for test in tests:
         test()

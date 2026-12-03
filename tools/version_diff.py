@@ -40,7 +40,7 @@ from collections import Counter, defaultdict
 from typing import Any
 
 SCHEMA = 1
-TOOL_VERSION = "0.1.0"
+TOOL_VERSION = "0.1.3"
 TOL = 1e-6
 
 
@@ -251,13 +251,14 @@ def diff_summary(base: dict, target: dict) -> tuple[list[dict], dict[str, Counte
         if not same_value(old, new):
             add_change(changes, field, old, new, category)
 
+    old_armor = base.get("armor") or {}
+    new_armor = target.get("armor") or {}
     for module in ("hull", "turret"):
-        old_mod = (base.get("armor") or {}).get(module) or {}
-        new_mod = (target.get("armor") or {}).get(module) or {}
         for face in ("front", "sides", "rear"):
             path = f"armor.{module}.{face}"
-            old = old_mod.get(face)
-            new = new_mod.get(face)
+            key = f"{module}_{face}"
+            old = old_armor.get(key)
+            new = new_armor.get(key)
             if old is None and new is None:
                 continue
             if old is None or new is None:
@@ -465,7 +466,8 @@ def diff_configs(old_configs: list[dict] | None, new_configs: list[dict] | None)
         "removed": [],
     }
     aggregate_schema = schema_bucket()
-    for key in sorted(set(old_map) | set(new_map), key=str):
+    ambiguous_keys = set(old_dup) | set(new_dup)
+    for key in sorted((set(old_map) | set(new_map)) - ambiguous_keys, key=str):
         old = old_map.get(key)
         new = new_map.get(key)
         if old is None or new is None:
@@ -568,7 +570,7 @@ def diff_configs(old_configs: list[dict] | None, new_configs: list[dict] | None)
                 schema["removed"][field] += 1
             else:
                 compare_into(old_value, new_value, field, "other", changes, schema)
-        if changes or out.get("unresolved"):
+        if changes:
             out["changed"] = True
         out["configs"].append({
             "key": config_descriptor(new),
@@ -580,8 +582,6 @@ def diff_configs(old_configs: list[dict] | None, new_configs: list[dict] | None)
             for field_name, count in (entry.get("schema") or {}).get(kind, {}).items():
                 aggregate_schema[kind][field_name] += count
     out["schema"] = schema_to_json(aggregate_schema)
-    if old_dup or new_dup or out["added"] or out["removed"]:
-        out["changed"] = True
     return out
 
 
@@ -606,7 +606,7 @@ def research_modules(pack: pathlib.Path) -> dict[str, dict]:
             key = str(tank_id) if tank_id is not None else str(name)
             if key in out:
                 raise DiffError(f"{pack}: research/modules 中 tankId 重复: {key}")
-            out[key] = entry
+            out[key] = {**entry, "_stem": name, "_nation": path.stem}
     return out
 
 
@@ -681,6 +681,7 @@ def diff_research(old: dict | None, new: dict | None,
     out = {
         "changed": False,
         "changes": [],
+        "tankChanges": [],
         "modulesAdded": [],
         "modulesRemoved": [],
         "unpaired": [],
@@ -708,7 +709,13 @@ def diff_research(old: dict | None, new: dict | None,
         if old_value is None or new_value is None:
             schema["removed" if new_value is None else "added"][field] += 1
             continue
-        compare_into(old_value, new_value, field, "research", changes, schema)
+        if field == "tags":
+            old_value = [tag for tag in old_value if tag != "no_voiceover"]
+            new_value = [tag for tag in new_value if tag != "no_voiceover"]
+        if field in LOADOUT_SLOTS.values():
+            compare_into(old_value, new_value, f"loadout.{field}", "loadout", out["tankChanges"], schema)
+        else:
+            compare_into(old_value, new_value, field, "research", changes, schema)
     old_modules, old_dup = module_flat(old)
     new_modules, new_dup = module_flat(new)
     if old_dup or new_dup:
@@ -740,7 +747,14 @@ def diff_research(old: dict | None, new: dict | None,
             if old_value is None or new_value is None:
                 schema["removed" if new_value is None else "added"][f"{label}.{field}"] += 1
                 continue
+            first_change = len(changes)
             compare_into(old_value, new_value, f"{label}.{field}", "research", changes, schema, schema_path=field)
+            if key[0] == "gun" and field == "stats":
+                for change in changes[first_change:]:
+                    if change["path"] == f"{label}.stats.maxHealth":
+                        changes.remove(change)
+                        add_change(out["tankChanges"], f"research.{change['path']}",
+                                   change["old"], change["new"], "survivability")
     out["changed"] = bool(changes or out["modulesAdded"] or out["modulesRemoved"])
     return out
 
@@ -838,9 +852,9 @@ def item_key(item: Any) -> str:
 ITEM_CONTAINERS = {"items", "devices", "presets", "classes", "categories"}
 
 
-def diff_doc(old: Any, new: Any) -> dict:
+def diff_doc(old: Any, new: Any, *, values: list[dict] | None = None) -> dict:
     schema = schema_bucket()
-    out = _diff_doc(old, new, "", schema, "")
+    out = _diff_doc(old, new, "", schema, "", values)
     out["schema"] = schema_to_json(schema)
     return out
 
@@ -851,9 +865,15 @@ def _merge_nested(out: dict, nested: dict) -> None:
 
 
 def _diff_doc(old: Any, new: Any, prefix: str,
-              schema: dict[str, Counter], schema_prefix: str) -> dict:
+              schema: dict[str, Counter], schema_prefix: str, values: list[dict] | None) -> dict:
     """物品文档差异：item 级增删是真实变化；item 内单侧字段进 schema。"""
     out = {"added": [], "removed": [], "changed": []}
+
+    def record(status: str, path: str, before: Any, after: Any) -> None:
+        out[status].append(path)
+        if values is not None:
+            values.append({"status": status, "path": path, "old": before, "new": after})
+
     if isinstance(old, dict) and isinstance(new, dict):
         for key in sorted(set(old) | set(new), key=str):
             if key == "meta":
@@ -862,21 +882,21 @@ def _diff_doc(old: Any, new: Any, prefix: str,
             schema_path = f"{schema_prefix}.{key}" if schema_prefix else str(key)
             if key not in old:
                 if prefix in ("", *ITEM_CONTAINERS):
-                    out["added"].append(path)
+                    record("added", path, None, new[key])
                 else:
                     schema["added"][schema_path] += 1
             elif key not in new:
                 if prefix in ("", *ITEM_CONTAINERS):
-                    out["removed"].append(path)
+                    record("removed", path, old[key], None)
                 else:
                     schema["removed"][schema_path] += 1
             elif isinstance(old[key], (dict, list)) and isinstance(new[key], (dict, list)):
                 child_schema_prefix = schema_path
                 if prefix in ITEM_CONTAINERS and isinstance(old[key], dict) and isinstance(new[key], dict):
                     child_schema_prefix = ""
-                _merge_nested(out, _diff_doc(old[key], new[key], path, schema, child_schema_prefix))
+                _merge_nested(out, _diff_doc(old[key], new[key], path, schema, child_schema_prefix, values))
             elif not same_value(old[key], new[key]):
-                out["changed"].append(path)
+                record("changed", path, old[key], new[key])
         return out
     if isinstance(old, list) and isinstance(new, list):
         # item 容器按 id/stem/name 配对；其他位置的 list（filter/ids 等）整体比较，
@@ -889,32 +909,415 @@ def _diff_doc(old: Any, new: Any, prefix: str,
                 old_item = old_map.get(key)
                 new_item = new_map.get(key)
                 if old_item is None:
-                    out["added"].append(path)
+                    record("added", path, None, new_item)
                 elif new_item is None:
-                    out["removed"].append(path)
+                    record("removed", path, old_item, None)
                 else:
-                    _merge_nested(out, _diff_doc(old_item, new_item, path, schema, ""))
+                    _merge_nested(out, _diff_doc(old_item, new_item, path, schema, "", values))
             return out
+        if values is not None and prefix.endswith((".filter.include", ".filter.exclude")):
+            delta = filter_vehicle_delta(old, new)
+            if delta is not None and not (delta[0] or delta[1]):
+                return out
         if not same_value(old, new):
-            out["changed"].append(prefix or "value")
+            record("changed", prefix or "value", old, new)
         return out
     if not same_value(old, new):
-        out["changed"].append(prefix or "value")
+        record("changed", prefix or "value", old, new)
     return out
 
 
-def diff_items(old_pack: pathlib.Path, new_pack: pathlib.Path) -> dict:
-    names = ("consumables", "provisions", "devices", "skills", "camouflage", "consumables_default")
-    out: dict[str, dict] = {}
-    for name in names:
-        old_path = old_pack / "research" / f"{name}.json"
-        new_path = new_pack / "research" / f"{name}.json"
-        old = load_json(old_path) if old_path.is_file() else None
-        new = load_json(new_path) if new_path.is_file() else None
-        if old is None and new is None:
+LOADOUT_SLOTS = {"consumables": "consumableSlots", "provisions": "provisionSlots"}
+ITEM_CATALOGS = (*LOADOUT_SLOTS, "devices", "skills", "camouflage", "consumables_default")
+
+
+APPEARANCE_CATALOGS = {"attachments": "attachments", "camouflage": "camouflageAppearance", "garage": "garages"}
+
+# 变化行里直接携带旧/新值的字段（值小、可读）。挂载矩阵、动画场景图等
+# 大结构只报“变了”，不把整份结构塞进 items.json。
+APPEARANCE_VALUE_FIELDS = {
+    "attachments": {"identity", "rarity", "previews"},
+    "camouflageAppearance": {"identity", "rarity", "appearance", "tiles", "registration",
+                             "previews", "cover"},
+    "garages": {"identity", "default", "layout", "lighting", "missingTextures",
+                "environment", "scene"},
+}
+
+
+def appearance_hash(manifest: dict, family: str, path: str | None) -> str | None:
+    if path is None:
+        return None
+    record = manifest.get(f"{family}/{path}")
+    if not record or not record.get("sha256"):
+        raise DiffError(f"Missing appearance media from the dataset manifest: {family}/{path}")
+    return record["sha256"]
+
+
+def appearance_names(item: dict) -> dict:
+    names = item.get("names") or {}
+    return {f"name_{locale}": names[lang].get("name") if isinstance(names[lang], dict) else names[lang]
+            for lang, locale in (("zh-Hans", "zh"), ("en", "en"), ("ru", "ru")) if names.get(lang)}
+
+
+def attachment_snapshot(index: dict, effects: dict, manifest: dict) -> dict:
+    def media(path):
+        return appearance_hash(manifest, "attachments", f"effects/{path}" if path else None)
+
+    def sprite_refs(binding):
+        sprite = effects["sprites"].get(binding)
+        return [media(path) for path in sprite["atlases"]] if sprite else None
+
+    def scene_graph(root):
+        pending = [root.removeprefix("~res:/") + ".dvpl"]
+        records = {}
+        while pending:
+            key = pending.pop()
+            if key in records:
+                continue
+            scene = effects["scenes"].get(key)
+            if not scene:
+                raise DiffError(f"Missing attachment source scene: {key}")
+            refs = {}
+            for name, path in scene["references"].items():
+                target = path.removeprefix("source/") if path else None
+                if target in effects["scenes"]:
+                    pending.append(target)
+                    refs[name] = target
+                else:
+                    clip = effects["clips"].get(path)
+                    refs[name] = media(clip["file"] if clip else path)
+            records[key] = {
+                "scene": media(scene["sceneData"]),
+                "geometry": media(scene.get("geometry")),
+                "bindings": refs,
+                "sprites": {key: sprite_refs(key) for key in scene.get("particleSprites", {})},
+            }
+        return records
+
+    snapshots = {}
+    for item in index["items"]:
+        mounts, previews = {}, {}
+        for vehicle_id, placement in item["placements"].items():
+            # 同一槽位名可以挂在多个模块上（例如 turret_01/turret_02 各有一个
+            # SlotType1），挂载身份是（模块, 槽位）；导出器已保证同车同模块的
+            # 同名槽位不会重复，重复即导出错误而非合法布局。
+            slots = {}
+            for part in placement["parts"]:
+                mount = f"{part.get('anchor') or ''}/{part['slot']}"
+                if mount in slots:
+                    raise DiffError(f"Duplicate attachment mount: {item['key']}/{vehicle_id}/{mount}")
+                slots[mount] = {key: part.get(key) for key in ("slot", "item", "anchor", "matrix", "hangarOnly", "source")}
+                variants = {"base": part["file"], **{key: row["file"] for key, row in part.get("states", {}).items()}}
+                variants.update((f"variant-{i}", path) for i, path in enumerate(part.get("variants", [])))
+                for state, path in variants.items():
+                    previews[path] = appearance_hash(manifest, "attachments", path)
+            entry = {"parts": slots}
+            # 单侧 partial 是导出覆盖缺口，属于可见状态，不能只看 parts 是否相同。
+            if placement.get("partial"):
+                entry["partial"] = True
+            if placement.get("error"):
+                entry["error"] = placement["error"]
+            mounts[vehicle_id] = entry
+        snapshots[item["key"]] = {
+            "identity": appearance_names(item),
+            "rarity": item["group"],
+            "vehicles": sorted(item["tankIds"]),
+            "mounts": mounts,
+            "effects": {source: scene_graph(source) for source in effects["items"][item["key"]]},
+            "previews": previews,
+        }
+    if len(snapshots) != len(index["items"]):
+        raise DiffError("Duplicate attachment identifiers")
+    return snapshots
+
+
+CAMOUFLAGE_TILE = re.compile(r"^(?:texture|colorMap|normalMap|rmMap)(?:Gun|Turret|Mask)?$")
+
+
+def tile_references(node: Any, out: dict[str, None] | None = None) -> dict[str, None]:
+    """收集涂装外观里引用共享图案/贴图的字段，语义与涂装导出器一致。"""
+    out = {} if out is None else out
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if CAMOUFLAGE_TILE.match(key) and isinstance(value, str):
+                out[value] = None
+            tile_references(value, out)
+    elif isinstance(node, list):
+        for value in node:
+            tile_references(value, out)
+    return out
+
+
+def camouflage_snapshot(index: dict, catalog: dict, patterns: dict, manifest: dict) -> dict:
+    source = {item["key"]: item for item in catalog["items"]}
+    snapshots = {}
+    for item in index["items"]:
+        if item["kind"] == ["customization"]:
             continue
-        out[name] = diff_doc(old, new)
-    return out
+        key = item["key"]
+        appearance = source[key]["appearance"]
+        # 逻辑图案键经 patterns.json 绑定到实际文件；键不变而文件内容变化时，
+        # 只比字符串会漏掉，因此快照记录解析后的内容哈希。
+        tiles = {}
+        for reference in tile_references(appearance):
+            pattern = patterns.get(reference)
+            if not pattern:
+                raise DiffError(f"Missing camouflage pattern binding: {key}/{reference}")
+            tiles[reference] = appearance_hash(manifest, "camouflage", pattern.get("file"))
+        snapshots[key] = {
+            "identity": appearance_names(item),
+            "rarity": item["group"],
+            "vehicles": sorted(item.get("tankIds") or []),
+            "appearance": appearance,
+            "tiles": tiles,
+            "registration": source[key]["registration"],
+            "previews": {vehicle: appearance_hash(manifest, "camouflage", row["preview"].get("file"))
+                         for vehicle, row in item.get("presets", {}).items()},
+            "cover": appearance_hash(manifest, "camouflage", item.get("cover")),
+        }
+    if len(snapshots) != sum(item["kind"] != ["customization"] for item in index["items"]):
+        raise DiffError("Duplicate camouflage identifiers")
+    return snapshots
+
+
+def garage_snapshot(index: dict, manifest: dict) -> dict:
+    default = index.get("default")
+    snapshots = {item["id"]: {
+        "identity": appearance_names(item),
+        "default": item["id"] == default,
+        "layout": {"source": item["source"], "anchor": item["anchor"], "spawnPoints": item["spawnPoints"]},
+        "lighting": item["lighting"],
+        "missingTextures": item.get("missingTextures") or [],
+        "environment": appearance_hash(manifest, "garage", item["environmentFile"]),
+        "scene": appearance_hash(manifest, "garage", item["file"]),
+    } for item in index["scenes"]}
+    if len(snapshots) != len(index["scenes"]):
+        raise DiffError("Duplicate garage identifiers")
+    return snapshots
+
+
+def appearance_resource_tables(pack: pathlib.Path, manifest: dict) -> dict | None:
+    """涂装共享资源表：逻辑键 -> 内容哈希（图案图案/mip 源与车辆遮罩）。"""
+    if "camouflage/index.json" not in manifest:
+        return None
+    tables = {}
+    for name, path in (("patterns", "camouflage/patterns.json"), ("masks", "camouflage/masks.json")):
+        if path not in manifest:
+            raise DiffError(f"Missing camouflage resource table: {path}")
+        table = load_json(pack / path)
+        tables[name] = {key: appearance_hash(manifest, "camouflage", row.get("file"))
+                        for key, row in table.items()}
+    return tables
+
+
+def diff_resource_table(old: dict, new: dict) -> dict:
+    return {
+        "added": sorted(set(new) - set(old)),
+        "removed": sorted(set(old) - set(new)),
+        "changed": sorted(key for key in set(old) & set(new) if old[key] != new[key]),
+    }
+
+
+def appearance_catalog(pack: pathlib.Path, manifest: dict, name: str) -> dict | None:
+    path = f"{name}/index.json"
+    if path not in manifest:
+        return None
+    index = load_json(pack / path)
+    if index.get("schema") != 1:
+        raise DiffError(f"Unsupported appearance index: {path}")
+    if name == "garage":
+        return garage_snapshot(index, manifest)
+    if name == "attachments":
+        return attachment_snapshot(index, load_json(pack / name / "effects/index.json"), manifest)
+    return camouflage_snapshot(index, load_json(pack / name / "catalog.json"),
+                               load_json(pack / name / "patterns.json"), manifest)
+
+
+def diff_appearance(base: pathlib.Path, target: pathlib.Path,
+                    before: dict, after: dict) -> tuple[dict, dict, dict, dict]:
+    counts, details, availability, resources = {}, {}, {}, {}
+    for family, label in APPEARANCE_CATALOGS.items():
+        left = appearance_catalog(base, before, family)
+        right = appearance_catalog(target, after, family)
+        availability[label] = {"from": left is not None, "to": right is not None}
+        if left is None or right is None:
+            continue
+        summary = {status: [] for status in ("added", "removed", "changed")}
+        rows = []
+        for key in sorted(left.keys() | right.keys()):
+            old, new = left.get(key), right.get(key)
+            if old is not None and new is not None:
+                fields = [field for field in old if not same_value(old[field], new[field])]
+                if not fields:
+                    continue
+                status = "changed"
+            else:
+                fields = []
+                status = "added" if old is None else "removed"
+            summary[status].append(key)
+            identity = {"stem": key, **(new or old)["identity"]}
+            if fields:
+                for field in fields:
+                    row = {"id": key, "field": field, "status": status, "item": identity}
+                    if field == "vehicles":
+                        row.update(old=len(old[field]), new=len(new[field]))
+                    elif field in APPEARANCE_VALUE_FIELDS[label]:
+                        row.update(old=old[field], new=new[field])
+                    rows.append(row)
+            else:
+                rows.append({"id": key, "field": "", "status": status, "item": identity})
+        counts[label] = summary
+        if rows:
+            details[label] = rows
+        if family == "camouflage":
+            old_tables = appearance_resource_tables(base, before)
+            new_tables = appearance_resource_tables(target, after)
+            if old_tables is not None and new_tables is not None:
+                resources[label] = {name: diff_resource_table(old_tables[name], new_tables[name])
+                                    for name in old_tables}
+    return counts, details, availability, resources
+
+
+def item_catalogs(pack: pathlib.Path) -> dict:
+    return {path.stem: load_json(path) for name in ITEM_CATALOGS
+            if (path := pack / "research" / f"{name}.json").is_file()}
+
+
+def item_identity(item: dict) -> dict:
+    return {key: value for key, value in item.items()
+            if value and (key in {"stem", "icon"} or key.startswith("name_"))}
+
+
+def filter_vehicle_delta(old: Any, new: Any) -> tuple[set[str], set[str]] | None:
+    # An ID list is part of an AND clause. Only diff its membership when the
+    # surrounding predicate is unchanged and the clause is unambiguous.
+    if not isinstance(old, list) or not isinstance(new, list) or len(old) != 1 or len(new) != 1:
+        return None
+    before, after = old[0], new[0]
+    if not isinstance(before, dict) or not isinstance(after, dict):
+        return None
+    if {k: v for k, v in before.items() if k != "ids"} != {k: v for k, v in after.items() if k != "ids"}:
+        return None
+    if not isinstance(before.get("ids"), list) or not isinstance(after.get("ids"), list):
+        return None
+    old_ids, new_ids = set(before["ids"]), set(after["ids"])
+    return old_ids - new_ids, new_ids - old_ids
+
+
+def diff_items(old: dict, new: dict, old_names: dict, new_names: dict) -> tuple[dict, dict]:
+    counts = {}
+    details = {}
+    for kind in ITEM_CATALOGS:
+        if kind not in old and kind not in new:
+            continue
+        before, after = old.get(kind), new.get(kind)
+        values = [] if kind in LOADOUT_SLOTS else None
+        counts[kind] = diff_doc(before, after, values=values)
+        if not values:
+            continue
+        catalog = {item_key(item): item for doc in (before, after) if isinstance(doc, dict)
+                   for item in doc.get("items", [])}
+        rows = []
+        for entry in values:
+            parts = entry["path"].split(".", 2)
+            if len(parts) < 2 or parts[0] != "items" or parts[1] not in catalog:
+                continue
+            _, ident, *field = parts
+            path = field[0] if field else ""
+            row = {"id": ident, "field": path, "status": entry["status"], "item": item_identity(catalog[ident])}
+            if path:
+                delta = filter_vehicle_delta(entry["old"], entry["new"]) if path in {"filter.include", "filter.exclude"} else None
+                if delta is None:
+                    row.update(old=entry["old"], new=entry["new"])
+                elif delta[0] or delta[1]:
+                    row["vehicles"] = {
+                        side: [{"id": ident, "name": names.get(ident, ident)} for ident in sorted(ids)]
+                        for side, ids, names in (("removed", delta[0], old_names), ("added", delta[1], new_names))
+                    }
+                else:
+                    continue
+            rows.append(row)
+        if rows:
+            details[kind] = rows
+    return counts, details
+
+
+def research_vehicle_names(modules: dict, cache: dict) -> dict:
+    names = {}
+    for ident, vehicle in modules.items():
+        name = cache.get(ident, {}).get("name") or vehicle.get("name") or vehicle["_stem"]
+        names[ident] = name
+        names[f"{vehicle['_nation']}:{vehicle['_stem']}"] = name
+    return names
+
+
+def item_rule_matches(rule: dict, vehicle: dict, tags: set[str]) -> bool:
+    tier = vehicle["tier"]
+    nation = vehicle["_nation"]
+    ids = {f"{nation}:{vehicle['_stem']}", str(vehicle["tankId"])}
+    if rule.keys() - {"tiers", "ids", "nations", "extendedTags"}:
+        raise DiffError(f"未知 vehicleFilter 条件: {rule}")
+    return (bool(rule)
+            and ("tiers" not in rule or rule["tiers"]["min"] <= tier <= rule["tiers"]["max"])
+            and ("ids" not in rule or not ids.isdisjoint(rule["ids"]))
+            and ("nations" not in rule or nation in rule["nations"])
+            and ("extendedTags" not in rule or not tags.isdisjoint(rule["extendedTags"])))
+
+
+def loadout_pool(kind: str, catalog: dict, vehicle: dict, tank: dict | None) -> dict:
+    if kind == "devices":
+        presets = catalog["presets"]
+        slots = presets.get(vehicle.get("optDevicePreset"), presets.get("defaultPreset", []))
+        stems = {slot.get(side) for slot in slots for side in ("left", "right")} - {None}
+        return {item["stem"]: item for item in catalog["devices"] if item["stem"] in stems}
+
+    if vehicle[LOADOUT_SLOTS[kind]] == 0:
+        return {}
+    tags = set(vehicle.get("tags") or [])
+    configs = (tank or {}).get("configs")
+    if any(config.get("is_drum") or config.get("is_burst") for config in configs or []):
+        tags.add("clip")
+    pool = {}
+    for item in catalog["items"]:
+        if item.get("mode") != "common" or item.get("isAbility"):
+            continue
+        rules = item.get("filter") or {}
+        include = rules.get("include") or []
+        exclude = rules.get("exclude") or []
+        if configs is None and "clip" not in tags and any(
+            "clip" in rule.get("extendedTags", []) for rule in (*include, *exclude)
+        ):
+            pool[item["stem"]] = None
+            continue
+        if any(item_rule_matches(rule, vehicle, tags) for rule in exclude):
+            continue
+        if not include or any(item_rule_matches(rule, vehicle, tags) for rule in include):
+            pool[item["stem"]] = item
+    return pool
+
+
+def diff_loadout(old: dict, new: dict, old_vehicle: dict | None, new_vehicle: dict | None,
+                 old_tank: dict | None, new_tank: dict | None) -> list[dict]:
+    changes: list[dict] = []
+    if old_vehicle is None or new_vehicle is None:
+        return changes
+    for kind in (*LOADOUT_SLOTS, "devices"):
+        if kind not in old or kind not in new:
+            continue
+        if kind in LOADOUT_SLOTS:
+            slot = LOADOUT_SLOTS[kind]
+            if old_vehicle.get(slot) is None or new_vehicle.get(slot) is None:
+                continue
+        before = loadout_pool(kind, old[kind], old_vehicle, old_tank)
+        after = loadout_pool(kind, new[kind], new_vehicle, new_tank)
+        for stem in sorted(before.keys() ^ after.keys()):
+            item = (after if stem in after else before)[stem]
+            if item is None:
+                continue
+            value = item_identity(item)
+            add_change(changes, f"loadout.{kind}.{stem}", value if stem in before else None,
+                       value if stem in after else None, "loadout")
+    return changes
 
 
 # ---------------------------------------------------------------------------
@@ -1365,6 +1768,9 @@ def tank_chips(changes: list[dict], armor_model: dict | None = None,
             entry["config"] = config
         chips.append(entry)
 
+    for change in changes:
+        if change.get("category") == "loadout":
+            push(change["path"], change["old"], change["new"])
     for path in priority:
         change = by_path.get(path)
         if change:
@@ -1408,8 +1814,9 @@ def diff_tank(
     new_research: dict | None,
     old_vehicles: dict,
     new_vehicles: dict,
+    loadout_changes: list[dict] | None = None,
 ) -> dict | None:
-    changes: list[dict] = []
+    changes = list(loadout_changes or [])
     schema = schema_bucket()
     unresolved: list[str] = []
     summary_changes, summary_schema, summary_unresolved = diff_summary(old_cache, new_cache)
@@ -1473,6 +1880,7 @@ def diff_tank(
             changes.append({"path": field, "category": "other", "old": old_value, "new": new_value})
 
     research = diff_research(old_research, new_research, old_vehicles, new_vehicles)
+    changes.extend(research.pop("tankChanges"))
     unresolved.extend(research.get("unresolved") or [])
 
     model_changed = any(
@@ -1504,12 +1912,12 @@ def diff_tank(
         chips = [{"path": "research", "old": "changed", "new": "changed"}]
     elif not chips and config_structure_changed:
         chips = [{"path": "configs", "old": "changed", "new": "changed"}]
-    if not changes and not armor_model["changed"] and not research["changed"] and not config_structure_changed:
+    if not changes and not armor_model["changed"] and not research["changed"] and not configs["changed"]:
         has_schema = bool(
             schema["added"] or schema["removed"]
             or research["schema"]["added"] or research["schema"]["removed"]
         )
-        if has_schema or configs.get("unpairedOld") or configs.get("unpairedNew"):
+        if has_schema or unresolved:
             return {
                 "_schemaOnly": True,
                 "schema": schema_to_json(schema),
@@ -1546,11 +1954,11 @@ def diff_tank(
 # ---------------------------------------------------------------------------
 # 单对构建
 # ---------------------------------------------------------------------------
-def build_pair(base_dir: pathlib.Path, target_dir: pathlib.Path, out_root: pathlib.Path,
-               strict: bool = False) -> dict:
+def compare_pair(base_dir: pathlib.Path, target_dir: pathlib.Path, *,
+                 strict: bool = False, allow_variants: bool = True) -> tuple[dict, dict]:
     base_id = dataset_identity(base_dir)
     target_id = dataset_identity(target_dir)
-    if base_id["variant"] or target_id["variant"]:
+    if not allow_variants and (base_id["variant"] or target_id["variant"]):
         raise DiffError("版本差异只接受正式 dataset（variant 必须为空）")
     if base_id["dataset"] == target_id["dataset"]:
         raise DiffError("base 与 target dataset 相同")
@@ -1560,6 +1968,8 @@ def build_pair(base_dir: pathlib.Path, target_dir: pathlib.Path, out_root: pathl
     new_cache = tank_cache(target_dir)
     old_research = research_modules(base_dir)
     new_research = research_modules(target_dir)
+    old_items = item_catalogs(base_dir)
+    new_items = item_catalogs(target_dir)
     old_vehicles = vehicle_stem_index(base_dir)
     new_vehicles = vehicle_stem_index(target_dir)
     old_tree = tech_tree_docs(base_dir)
@@ -1593,11 +2003,13 @@ def build_pair(base_dir: pathlib.Path, target_dir: pathlib.Path, out_root: pathl
     for tank_id in sorted(old_ids & new_ids, key=lambda x: int(x) if x.isdigit() else x):
         old_tank = load_json(base_dir / "tank" / f"{tank_id}.json") if (base_dir / "tank" / f"{tank_id}.json").is_file() else None
         new_tank = load_json(target_dir / "tank" / f"{tank_id}.json") if (target_dir / "tank" / f"{tank_id}.json").is_file() else None
+        old_modules = old_research.get(tank_id)
+        new_modules = new_research.get(tank_id)
         detail = diff_tank(
             tank_id, old_cache[tank_id], new_cache[tank_id], old_tank, new_tank,
             old_manifest, new_manifest,
-            old_research.get(tank_id), new_research.get(tank_id),
-            old_vehicles, new_vehicles,
+            old_modules, new_modules, old_vehicles, new_vehicles,
+            diff_loadout(old_items, new_items, old_modules, new_modules, old_tank, new_tank),
         )
         model_changed = any(
             old_manifest.get(f"glb/{tank_id}/{name}", {}).get("sha256")
@@ -1668,16 +2080,16 @@ def build_pair(base_dir: pathlib.Path, target_dir: pathlib.Path, out_root: pathl
     map_diff = diff_maps(base_dir, target_dir, old_manifest, new_manifest)
     manifest_diff = diff_manifest(old_manifest, new_manifest)
     tech_tree = diff_tech_tree(old_tree, new_tree, all_module_stems(old_research), all_module_stems(new_research))
-    items = diff_items(base_dir, target_dir)
+    items, item_changes = diff_items(old_items, new_items, research_vehicle_names(old_research, old_cache),
+                                     research_vehicle_names(new_research, new_cache))
 
-    pair_dir = out_root / f"{base_id['dataset']}__{target_id['dataset']}" / f"{base_id['release']}__{target_id['release']}"
-    pair_dir.mkdir(parents=True, exist_ok=True)
-    for tank_id, detail in details.items():
-        write_json(pair_dir / "tanks" / f"{tank_id}.json", detail)
-    for map_id, detail in (map_diff.get("_details") or {}).items():
-        write_json(pair_dir / "maps" / f"{map_id}.json", detail)
-    items_doc = {"schema": SCHEMA, "items": items, "techTree": tech_tree}
-    write_json(pair_dir / "items.json", items_doc)
+    (appearance_items, appearance_changes, appearance_availability,
+     appearance_resources) = diff_appearance(base_dir, target_dir, old_manifest, new_manifest)
+    items.update(appearance_items)
+    item_changes.update(appearance_changes)
+    items_doc = {"schema": SCHEMA, "items": items, "techTree": tech_tree,
+                 "appearanceAvailability": appearance_availability,
+                 "appearanceResources": appearance_resources}
 
     counts = {
         "tanks": {
@@ -1749,6 +2161,9 @@ def build_pair(base_dir: pathlib.Path, target_dir: pathlib.Path, out_root: pathl
             "pipelineChanged": base_id.get("upstreamCommit") != target_id.get("upstreamCommit"),
         },
         "counts": counts,
+        "itemChanges": item_changes,
+        "appearanceAvailability": appearance_availability,
+        "appearanceResources": appearance_resources,
         "tanks": tanks,
         "maps": map_diff["maps"],
         "mapsPresentationOnly": map_diff["presentationOnly"],
@@ -1759,7 +2174,6 @@ def build_pair(base_dir: pathlib.Path, target_dir: pathlib.Path, out_root: pathl
         "modelOnly": model_only,
         "unresolved": sorted(set(unresolved)),
     }
-    write_json(pair_dir / "summary.json", summary)
     meta = {
         "schema": SCHEMA,
         "tool": "version_diff.py",
@@ -1769,17 +2183,30 @@ def build_pair(base_dir: pathlib.Path, target_dir: pathlib.Path, out_root: pathl
         "to": target_id,
         "pipelineChanged": summary["meta"]["pipelineChanged"],
     }
-    write_json(pair_dir / "meta.json", meta)
-
     if strict and summary["unresolved"]:
         raise DiffError(f"strict: 存在未解析配对: {summary['unresolved'][:10]}")
-    return {
-        "id": f"{base_id['dataset']}__{target_id['dataset']}",
+    pair_id = f"{base_id['dataset']}__{target_id['dataset']}"
+    entry = {
+        "id": pair_id,
         "from": base_id,
         "to": target_id,
-        "path": pair_dir.relative_to(out_root).as_posix(),
+        "path": f"{pair_id}/{base_id['release']}__{target_id['release']}",
         "counts": counts,
     }
+    resources = {
+        "summary.json": summary, "items.json": items_doc, "meta.json": meta,
+        **{f"tanks/{tank_id}.json": detail for tank_id, detail in details.items()},
+        **{f"maps/{map_id}.json": detail for map_id, detail in map_diff.get("_details", {}).items()},
+    }
+    return entry, resources
+
+
+def build_pair(base_dir: pathlib.Path, target_dir: pathlib.Path, out_root: pathlib.Path,
+               strict: bool = False) -> dict:
+    entry, resources = compare_pair(base_dir, target_dir, strict=strict, allow_variants=False)
+    for filename, resource in resources.items():
+        write_json(out_root / entry["path"] / filename, resource)
+    return entry
 
 
 def utc_now() -> str:

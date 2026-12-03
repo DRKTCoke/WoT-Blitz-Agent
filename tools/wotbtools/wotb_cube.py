@@ -104,6 +104,29 @@ def cube_to_equirect(faces: list[np.ndarray], out_w: int = DEFAULT_OUT_W) -> Ima
     return Image.fromarray((np.clip(out, 0, 1) * 255).astype(np.uint8), "RGB")
 
 
+def apply_ibl_response(image: Image.Image, gamma: float, ground_factor: float) -> Image.Image:
+    """Apply the client cube-filter response to a scene-Y-up equirect panorama.
+
+    ``cubemap-mipmap-copy-fp.sl`` computes
+    ``pow(SRGBToLinear(texCUBE(...)), gamma) * multiplier
+      * saturate(N.z + groundFactor * 2)``.
+    The multiplier is applied later by the viewer as a linear environment
+    intensity, so only the direction-dependent mask and gamma are baked here.
+    The result stays in sRGB encoding; the viewer decodes it once.
+    """
+    if not (0 < gamma <= 8) or not (0 <= ground_factor <= 1):
+        raise ValueError(f"Invalid IBL response: gamma={gamma}, groundFactor={ground_factor}")
+    rgb = np.asarray(image.convert("RGB"), np.float32) / 255.0
+    linear = np.where(rgb <= 0.04045, rgb / 12.92, ((rgb + 0.055) / 1.055) ** 2.4)
+    height = linear.shape[0]
+    # cube_to_equirect row 0 is +Y (sky); the shader's N.z is the same up axis.
+    latitude = (0.5 - (np.arange(height, dtype=np.float32) + 0.5) / height) * math.pi
+    mask = np.clip(np.sin(latitude) + 2.0 * ground_factor, 0.0, 1.0)[:, None, None]
+    out = np.power(np.clip(linear, 0.0, 1.0), gamma) * mask
+    srgb = np.where(out <= 0.0031308, out * 12.92, 1.055 * np.power(out, 1.0 / 2.4) - 0.055)
+    return Image.fromarray(np.rint(np.clip(srgb, 0.0, 1.0) * 255.0).astype(np.uint8), "RGB")
+
+
 # ---------------------------------------------------------------- PVR3 立方图
 _MAGIC_MARKER = b"PVR" + bytes([3]) + b"CRC_"
 

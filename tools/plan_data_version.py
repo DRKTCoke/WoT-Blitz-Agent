@@ -64,13 +64,29 @@ PLANES: list[tuple[str, re.Pattern[str], tuple[str, ...]]] = [
      ("glb/", "tank_images/")),
     ("shared-xml", re.compile(r"^XML/item_defs/vehicles/common/"),
      ("data/tanks.pb", "data/models.pb", "tank/", "game_data/", "research/")),
-    ("techtree", re.compile(r"^Configs/TechTree/.*_tree\.yaml\.dvpl$"),
+    # 乘员技能/头像定义（XML/item_defs/tankmen/avatar.xml）：research/camouflage 同名族
+    # 之外的乘员技能导出器输入（export_research_loadout.export_skills）。
+    ("research-crew", re.compile(r"^XML/item_defs/tankmen/"), ("research/",)),
+    # 科技树目录（11.22 起含 `Configs/TechTree/<nation>/<stem>.yaml` 逐车模块布局）：
+    # 国家树 `*_tree.yaml` 是 research/tech_tree 的输入；逐车布局文件当前无包内消费方，
+    # 但同属科技树数据面（future-proof：不当 unmapped 静默跳过）。
+    ("techtree", re.compile(r"^Configs/TechTree/.*\.yaml\.dvpl$"),
      ("research/tech_tree/",)),
     ("strings", re.compile(r"^Strings/(?:en|zh-Hans)\.yaml\.dvpl$"),
      ("research/strings/",)),
+    # 其余语言 Strings：客户端本地化，不进资产包（research/strings 只出 en/zh-Hans）。
+    ("client-locale", re.compile(r"^Strings/.+\.yaml\.dvpl$"), ()),
+    # 皮肤变体图标（`<stem>_skinN`）：皮肤随客户端，不进包；基础图标由 `tank-icons`
+    # 单独匹配（顺序必须在本条之后：先命中这条更具体的）。
+    ("tank-icons-skin", re.compile(
+        r"^Gfx/UI/(?:BigTankIcons|BattleScreenHUD/SmallTankIcons)/[^/]+?_skin\d*(?:@2x)?"
+        r"(?:\.packed)?\.webp\.dvpl$"), ()),
     ("tank-icons", re.compile(
         r"^Gfx/UI/(?:BigTankIcons|BattleScreenHUD/SmallTankIcons)/([^/]+?)(?:\.packed)?\.webp\.dvpl$"),
      ("tank_images/",)),
+    # 客户端全局可破坏物类型库（XML/destructibles.xml）：export_map_destructibles 的
+    # 联表源，**所有**地图的 destructibles.json 都可能变；MapsHandler 据此整表重导。
+    ("maps-types", re.compile(r"^XML/destructibles\.xml\.dvpl$"), ("map/",)),
     # 客户端共享内容与车库空间（00_shared_content、hangar_*）：非对战地图，不进资产包。
     # 必须排在 maps 之前（classify 首匹配优先）。
     ("map-client", re.compile(r"^3d/Maps/(?:00_shared_content|hangar_[^/]+)/.+$"), ()),
@@ -80,20 +96,33 @@ PLANES: list[tuple[str, re.Pattern[str], tuple[str, ...]]] = [
      ("map/", "map2d/", "cover/", "index.json")),
     ("version", re.compile(r"^version\.txt\.dvpl$"),
      ("data/data_version.json",)),
+    # 客户端材质/着色器定义（Materials/、Materials.custom/）：运行时渲染资源，包内
+    # GLB/底图导出时只引用材质名与少量标志，材质文件本体不进包。
+    ("client-materials", re.compile(r"^Materials(?:\.custom)?/"), ()),
     ("ui", re.compile(r"^(?:Gfx/|UI/|Audio/|Shaders/|Fonts/|HtmlDocuments/|Cinema/|"
                       r"Videos/|Sounds/|WwiseSound/|Packs/|DAVAProject/)"),
      ()),
-    # 客户端特效/车库预设（FX sc2、hangar presets）、3D 皮肤注册表与 SmartDLC 容器
-    # 自身簿记件；Data 根配置覆盖层（camouflages/sounds/hangarBaseParams——涂装注册
-    # 权威是 common/camouflages.xml，已在 shared-xml；这几份无包内消费方）。
-    ("client-fx", re.compile(r"^3d/(?:FX|Configs)/.+$"), ()),
+    # 客户端内置回放样例（replays/*.wotbreplay）：客户端功能数据，不进包。
+    ("client-replays", re.compile(r"^replays/"), ()),
+    # 客户端特效/车库预设（FX sc2、hangar presets、XML/gun_effects.yaml）、3D 皮肤
+    # 注册表与 SmartDLC 容器自身簿记件；Data 根配置覆盖层（camouflages/sounds/
+    # hangarBaseParams——涂装注册权威是 common/camouflages.xml，已在 shared-xml；
+    # 这几份无包内消费方）。根级 yaml/json/dvpl（battlePreloadResources、
+    # hangarParamsStructureConfig、optionsGlobal、regions_*、sentry_config、tzalias、
+    # zone.tab、item_types.xml）同属客户端自身配置。
+    ("client-fx", re.compile(r"^3d/(?:FX|Configs)/.+$|^XML/gun_effects\.yaml\.dvpl$"), ()),
     ("client-config", re.compile(
-        r"^(?:3d/Customization|camouflages|sounds|hangarBaseParamsPrecomputedData_generated)"
-        r"\.yaml\.dvpl$|^dvpl_file_info_cache\.txt$|^local_copy_server_.+$"),
+        r"^(?:(?:3d/Customization|camouflages|sounds|hangarBaseParamsPrecomputedData_generated|"
+        r"battlePreloadResources|hangarParamsStructureConfig|optionsGlobal|regions_[a-z]+)"
+        r"\.yaml\.dvpl|sentry_config\.json\.dvpl|tzalias\.dvpl|zone\.tab\.dvpl)$"
+        r"|^dvpl_file_info_cache\.txt$|^local_copy_server_.+$"
+        r"|^XML/item_defs/item_types\.xml\.dvpl$"),
      ()),
 ]
 NON_DATA_PLANES = {"ui", "version", "vehicle-skins", "map-client", "client-fx",
-                   "client-config", "maps-deferred"}
+                   "client-config", "maps-deferred", "client-locale", "client-materials",
+                   "client-replays", "tank-icons-skin", "vehicle-excluded",
+                   "vehicle-unreleased"}
 # 会影响整表 pb/cache（无法按车安全拆成独立文件）的数据面。
 CORE_PLANES = {"vehicle-roster", "vehicle-components", "vehicle-xml", "vehicle-params",
                "vehicle-model", "shared-xml"}
@@ -246,6 +275,70 @@ def load_map_registry(path: str) -> tuple[dict[str, list[dict]], dict[str, dict]
     return by_space, by_key, []
 
 
+# 客户端 list.xml 所在目录名（= pb 的 nation 值）。
+NATION_DIRS = ("ussr", "germany", "usa", "china", "france", "uk", "japan", "other", "european")
+# 图标文件名里的国家标签（与 tools/export_tank_icons.py::ICON_TAGS 同一实测全集；
+# `britsh` 是客户端数据里的错拼，须一并接受）。
+ICON_TAGS = ("germany", "ussr", "usa", "british", "britsh", "china", "japan", "france",
+             "european", "other")
+
+
+def strip_icon_nation(stem: str) -> str:
+    """剥掉图标文件名开头的国家标签（`british-`/`germany-`/…），保留其余原文。"""
+    low = stem.lower()
+    for tag in ICON_TAGS:
+        for sep in ("-", "_"):
+            if low.startswith(tag + sep):
+                return stem[len(tag) + 1:]
+    return stem
+
+
+def _parse_list_roster(text: str, nation: str, out: dict[tuple[str, str], int]) -> None:
+    """list.xml 文本 → `(nation, stem) -> 国家内局部 id`（条目形如 `<Stem>` 换行 `<id>`）。"""
+    lines = text.splitlines()
+    for i, ln in enumerate(lines):
+        m = re.match(r"^[ \t]*<([A-Za-z0-9_.\-]+)>[ \t]*$", ln)
+        if not m or i + 1 >= len(lines):
+            continue
+        m2 = re.match(r"^[ \t]*<id>(\d+)</id>[ \t]*$", lines[i + 1])
+        if not m2:
+            continue
+        out[(nation, m.group(1))] = int(m2.group(1))
+
+
+def roster_stems(path: str) -> dict[tuple[str, str], int]:
+    """客户端 `list.xml` 的已发布名册（目录或 ZIP 输入，DVPL 就地解码）。
+
+    读不到任一份即返回空表：调用方据此保持 fail-closed（不做“读不到就当没有”）。
+    """
+    out: dict[tuple[str, str], int] = {}
+    p = pathlib.Path(path)
+    try:
+        sys.path.insert(0, str(TOOLS / "wotbtools"))
+        from wotb_sc2 import decode_dvpl  # noqa: PLC0415
+        if p.is_dir():
+            for nation in NATION_DIRS:
+                f = p / "XML/item_defs/vehicles" / nation / "list.xml.dvpl"
+                if not f.is_file():
+                    continue
+                _parse_list_roster(decode_dvpl(f.read_bytes()).decode("utf-8", "replace"),
+                                   nation, out)
+        else:
+            with zipfile.ZipFile(p) as zf:
+                members = {_norm_zip_name(i.filename): i.filename
+                           for i in zf.infolist() if not i.is_dir()}
+                for nation in NATION_DIRS:
+                    rel = f"XML/item_defs/vehicles/{nation}/list.xml.dvpl"
+                    member = members.get(rel)
+                    if not member:
+                        continue
+                    _parse_list_roster(
+                        decode_dvpl(zf.read(member)).decode("utf-8", "replace"), nation, out)
+    except Exception:
+        return {}
+    return out
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--base", required=True, help="默认版本 Data 根或 ZIP/URL")
@@ -276,7 +369,6 @@ def main() -> None:
     if preview_path.is_file():
         bridges.append(args.preview_bridge)
     by_pair, by_stem, bridge_problems = load_bridge(bridges)
-    nations = {n for n, _ in by_pair}
     by_space, by_key, map_problems = load_map_registry(args.map_index)
     planes: dict[str, dict] = {}
     unmapped: list[str] = []
@@ -285,9 +377,82 @@ def main() -> None:
     maps: dict[str, dict] = {}
     unresolved_tanks: list[dict] = []
     unresolved_maps: list[str] = []
+    unreleased_vehicles: list[str] = []
+    excluded_vehicles: list[str] = []
+    unregistered_map_client: list[str] = []
+
+    # 车辆资产归属的语义判据（不做内容统计）：
+    # * bridge = 包内坦克宇宙（发布名册；BK 对照 742/742 一致）。
+    # * 客户端 list.xml = 已发布名册（含 tutorial/bot/secret TU 等历史排除项）。
+    #   - 名册内且 bridge 外、base 与 new 都如此 ⇒ **持久排除**变体（不进包）；
+    #   - 名册外 ⇒ 客户端开发/未实装资产（不进包）；
+    #   - 名册内且 bridge 外、但 base 曾包含（新出现） ⇒ 名册缺口，fail-closed。
+    roster_new = roster_stems(args.new)
+    roster_base = roster_stems(args.base)
+    new_roster_pairs = set(roster_new)
+    bridge_pairs = set(by_pair)
+    persistent_excluded = ({p for p in roster_base if p not in bridge_pairs}
+                           & {p for p in new_roster_pairs if p not in bridge_pairs})
+    persistent_excluded_stems = {stem for _nation, stem in persistent_excluded}
+    new_roster_stems = {stem for _nation, stem in new_roster_pairs}
+    map_registry_changed = any(
+        rel == "maps.yaml.dvpl" for rel in (*added, *changed, *removed))
+
     for kind, paths in (("added", added), ("changed", changed), ("removed", removed)):
         for rel in paths:
             plane, detail = classify(rel)
+            tid = None
+            map_target = None
+            if "stem" in detail:
+                stem = detail["stem"]
+                if plane == "tank-icons":
+                    # 图标 stem 是 `<nation>-<stem>` 形（other-Oth99_Relic /
+                    # british-GB144_Cutter——国家标签是英文名，不等于 bridge 的 nation），
+                    # 皮肤变体另有 `_skin<digit>` 后缀、@2x 是同图标高清变体。三者都剥掉。
+                    stem = strip_icon_nation(stem)
+                    stem = re.sub(r"@2x$", "", stem)
+                    stem = re.sub(r"_skin\d*$", "", stem)
+                    detail["stem"] = stem
+                tid = resolve_tank(by_pair, by_stem, detail.get("nation"), stem)
+                if tid is None:
+                    nation = detail.get("nation")
+                    if nation:
+                        pair = (nation, stem)
+                        if pair not in new_roster_pairs:
+                            plane = "vehicle-unreleased"
+                        elif pair in persistent_excluded:
+                            plane = "vehicle-excluded"
+                    else:
+                        if stem not in new_roster_stems:
+                            plane = "vehicle-unreleased"
+                        elif stem in persistent_excluded_stems:
+                            plane = "vehicle-excluded"
+                    if plane == "vehicle-unreleased":
+                        unreleased_vehicles.append(rel)
+                        detail = {}
+                    elif plane == "vehicle-excluded":
+                        excluded_vehicles.append(rel)
+                        detail = {}
+                    else:
+                        unresolved_tanks.append({"rel": rel, "nation": nation,
+                                                 "stem": stem, "plane": plane})
+            if plane == "maps":
+                if "key" in detail:
+                    map_target = by_key.get(detail["key"])
+                    if map_target is None:
+                        unresolved_maps.append(rel)
+                elif "space" in detail:
+                    map_target = (by_space.get(detail["space"]) or [None])[0]
+                    if map_target is None:
+                        # 注册表未登记、且 maps.yaml 本身未变 ⇒ 客户端非对战空间
+                        # （宝箱/活动动画等）。注册表一旦变化则仍 fail-closed。
+                        if not map_registry_changed:
+                            plane = "map-client"
+                            unregistered_map_client.append(rel)
+                        else:
+                            unresolved_maps.append(rel)
+                else:
+                    unresolved_maps.append(rel)
             entry = planes.setdefault(plane, {
                 "added": [], "changed": [], "removed": [],
                 "outputPrefixes": next((o for n, _p, o in PLANES if n == plane), ()),
@@ -295,57 +460,29 @@ def main() -> None:
             entry[kind].append(rel)
             if plane == "unmapped":
                 unmapped.append(rel)
-            if "stem" in detail:
-                stem = detail["stem"]
-                if plane == "tank-icons":
-                    # 图标 stem 是 `<nation>-<stem>` 形（other-Oth99_Relic），皮肤变体带
-                    # `_skin<digit>` 后缀、@2x 是同图标的高清变体——切国家前缀、剥皮肤
-                    # 后缀与 @2x，才能落到 base 车的 tank-icons kind。
-                    m = re.match(r"([a-z]+)-(.+)", stem)
-                    if m and m.group(1) in nations:
-                        stem = m.group(2)
-                    stem = re.sub(r"@2x$", "", stem)
-                    stem = re.sub(r"_skin\d*$", "", stem)
-                    detail["stem"] = stem
-                bucket = vehicle_stems.setdefault(detail["stem"], {"nation": detail.get("nation"),
-                                                                   "added": [], "changed": [],
-                                                                   "removed": []})
+            if tid is not None:
+                bucket = vehicle_stems.setdefault(detail["stem"], {
+                    "nation": detail.get("nation"),
+                    "added": [], "changed": [], "removed": []})
                 bucket[kind].append(rel)
-                tid = resolve_tank(by_pair, by_stem, detail.get("nation"), detail["stem"])
-                if tid is None:
-                    unresolved_tanks.append({"rel": rel, "nation": detail.get("nation"),
-                                             "stem": detail["stem"], "plane": plane})
-                else:
-                    item = tanks.setdefault(str(tid), {
-                        "nation": detail.get("nation"), "stem": detail["stem"],
-                        "kinds": [], "files": {"added": [], "changed": [], "removed": []},
-                    })
-                    if plane not in item["kinds"]:
-                        item["kinds"].append(plane)
-                    item["files"][kind].append(rel)
-            if plane == "maps":
-                target = None
-                if "key" in detail:
-                    target = by_key.get(detail["key"])
-                    if target is None:
-                        unresolved_maps.append(rel)
-                elif "space" in detail:
-                    target = (by_space.get(detail["space"]) or [None])[0]
-                    if target is None:
-                        unresolved_maps.append(rel)
-                else:
-                    unresolved_maps.append(rel)
-                if target:
-                    space = target["space"]
-                    row = maps.setdefault(space, {"keys": [], "map_ids": [],
-                                                   "files": {"added": [], "changed": [],
-                                                             "removed": []}})
-                    for e in by_space.get(space, []):
-                        if e["key"] not in row["keys"]:
-                            row["keys"].append(e["key"])
-                        if e["map_id"] not in row["map_ids"]:
-                            row["map_ids"].append(e["map_id"])
-                    row["files"][kind].append(rel)
+                item = tanks.setdefault(str(tid), {
+                    "nation": detail.get("nation"), "stem": detail["stem"],
+                    "kinds": [], "files": {"added": [], "changed": [], "removed": []},
+                })
+                if plane not in item["kinds"]:
+                    item["kinds"].append(plane)
+                item["files"][kind].append(rel)
+            if map_target:
+                space = map_target["space"]
+                row = maps.setdefault(space, {"keys": [], "map_ids": [],
+                                               "files": {"added": [], "changed": [],
+                                                         "removed": []}})
+                for e in by_space.get(space, []):
+                    if e["key"] not in row["keys"]:
+                        row["keys"].append(e["key"])
+                    if e["map_id"] not in row["map_ids"]:
+                        row["map_ids"].append(e["map_id"])
+                row["files"][kind].append(rel)
 
     core_active = sorted(set(planes) & CORE_PLANES & {
         p for p, d in planes.items() if d["added"] or d["changed"] or d["removed"]})
@@ -448,6 +585,11 @@ def main() -> None:
         "unresolvedTanks": unresolved_tanks,
         "unresolvedMaps": sorted(unresolved_maps),
         "unmappedChanged": sorted(unmapped),
+        # 非包内客户端资产（不进包，留档审计）：开发/未实装车辆、既定排除变体
+        # （tutorial/bot/secret TU）、未登记地图空间的客户端动画场景。
+        "unreleasedVehicles": sorted(unreleased_vehicles),
+        "excludedVehicles": sorted(excluded_vehicles),
+        "unregisteredMapClient": sorted(unregistered_map_client),
         "pins": pins,
         "coverage": coverage,
         "limitations": bridge_problems + map_problems,

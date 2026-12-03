@@ -1694,6 +1694,11 @@
   "slug": "a25-harry-hopkins-i",
   "stem": "GB116_Harry_Hopkins"
  },
+ "23681": {
+  "nation": "european",
+  "slug": "tbt",
+  "stem": "Cz30_TBT"
+ },
  "2369": {
   "nation": "france",
   "slug": "fcm-36-pak-40",
@@ -1844,6 +1849,11 @@
   "slug": "gsor-the-tank",
   "stem": "GB141_GSOR_the_TANK"
  },
+ "25201": {
+  "nation": "other",
+  "slug": "relic-d3",
+  "stem": "Oth99_Relic"
+ },
  "25345": {
   "nation": "ussr",
   "slug": "object-274a",
@@ -1933,6 +1943,11 @@
   "nation": "usa",
   "slug": "high-score",
   "stem": "A05_M4_105BD"
+ },
+ "26193": {
+  "nation": "uk",
+  "slug": "cutter",
+  "stem": "GB144_Cutter"
  },
  "2625": {
   "nation": "france",
@@ -2183,6 +2198,11 @@
   "nation": "germany",
   "slug": "l-tr",
   "stem": "Ltraktor"
+ },
+ "31009": {
+  "nation": "usa",
+  "slug": "jezevec",
+  "stem": "A201_Jezevec"
  },
  "3105": {
   "nation": "usa",

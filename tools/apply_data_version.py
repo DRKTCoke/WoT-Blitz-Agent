@@ -77,6 +77,9 @@ def main() -> None:
     ap.add_argument("--render-dir", default="release/overhead-bake",
                     help="地图俯视渲染缓存目录")
     ap.add_argument("--jobs", type=int, default=1)
+    ap.add_argument("--maps-all", action="store_true",
+                    help="整表重导全部对战图（不限于 plan 变化 space）。用于大版本/导出器口径"
+                         "统一：同类地图数据（如水面 HIGH 档属性）必须全图一致。")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--only", default=None,
                     help="逗号分隔的 handler（research,vehicle-assets,core,maps）")
@@ -130,7 +133,7 @@ def main() -> None:
                       if args.gun_mask_slices else None,
                       pb_dir=pathlib.Path(args.pb_dir).resolve()
                       if args.pb_dir else None,
-                      jobs=max(1, args.jobs))
+                      jobs=max(1, args.jobs), maps_all=args.maps_all)
     else:
         ctx = Context(base=base, out=out, game_data=pathlib.Path(args.game_data).resolve(),
                       plan=plan, bridge=pathlib.Path(args.bridge).resolve(),
@@ -141,7 +144,7 @@ def main() -> None:
                       if args.gun_mask_slices else None,
                       pb_dir=pathlib.Path(args.pb_dir).resolve()
                       if args.pb_dir else None,
-                      jobs=max(1, args.jobs), dry_run=True)
+                      jobs=max(1, args.jobs), dry_run=True, maps_all=args.maps_all)
 
     for handler in HANDLERS:
         if not handler.active(ctx):
@@ -207,6 +210,7 @@ def main() -> None:
         "scope": {
             "tanks": sorted(int(k) for k in (plan.get("tanks") or {})),
             "maps": sorted((plan.get("maps") or {}).keys()),
+            **({"mapsAll": True} if args.maps_all else {}),
             "wholeTable": plan.get("wholeTable") or [],
         },
         "inputs": plan.get("pins") or {},
