@@ -20,10 +20,13 @@ import pathlib
 import struct
 import sys
 import tempfile
+import threading
+import time
 import xml.etree.ElementTree as ET
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
+import serve_version_compare as svc  # noqa: E402
 import version_diff as vd  # noqa: E402
 from asset_release import content_digest, manifest_sha256  # noqa: E402
 from serve_version_compare import Comparisons, RequestError  # noqa: E402
@@ -380,7 +383,7 @@ def test_live_comparison_binds_ordered_dataset_manifests() -> None:
             _write_json(pack / "version.json", version)
             entries.append({"id": dataset, **version})
         _write_json(root / "versions.json", {"schema": 1, "datasets": entries})
-        live = Comparisons(datasets)
+        live = Comparisons(datasets, warm_reverse=False)
         forward = live.compare("a", "a-r1", "b", "b-r1")
         reverse = live.compare("b", "b-r1", "a", "a-r1")
         assert live.compare("a", "a-r1", "b", "b-r1") is forward
@@ -401,6 +404,261 @@ def test_live_comparison_binds_ordered_dataset_manifests() -> None:
             assert error.status == 409
         else:
             raise AssertionError("an altered manifest must not be compared")
+
+
+def test_live_comparison_keeps_full_pair_matrix_cached() -> None:
+    # 冷计算一次要 4-15s；结果缓存必须装下全部有序配对（4 个 dataset 即 12 条），
+    # 被挤出的配对会整段重算，页面表现为"切一次方向等好几秒"。
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        datasets = root / "datasets"
+        entries = []
+        for dataset in ("a", "b", "c", "d"):
+            pack = datasets / dataset
+            cache = base_cache()
+            cache["1"]["hp"] = 680 + ord(dataset)
+            write_pack(pack, dataset=dataset, release=f"{dataset}-r1", caches=cache,
+                       tanks={"1": base_tank()}, maps={})
+            manifest = vd.load_json(pack / "manifest.json")
+            version = vd.load_json(pack / "version.json")
+            version.update(status="active", generated=manifest["generated"],
+                           manifest_sha256=manifest_sha256(pack), content_digest=content_digest(pack, manifest))
+            _write_json(pack / "version.json", version)
+            entries.append({"id": dataset, **version})
+        _write_json(root / "versions.json", {"schema": 1, "datasets": entries})
+        live = Comparisons(datasets, warm_reverse=False)
+        pairs = [(f, t) for f in ("a", "b", "c", "d") for t in ("a", "b", "c", "d") if f != t]
+        assert len(pairs) == 12
+        first = {pair: live.compare(pair[0], f"{pair[0]}-r1", pair[1], f"{pair[1]}-r1") for pair in pairs}
+        for pair in pairs:
+            assert live.compare(pair[0], f"{pair[0]}-r1", pair[1], f"{pair[1]}-r1") is first[pair]
+
+
+def test_live_comparison_rejects_when_inflight_cap_is_saturated() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        datasets = root / "datasets"
+        entries = []
+        for dataset in ("a", "b", "c"):
+            pack = datasets / dataset
+            write_pack(pack, dataset=dataset, release=f"{dataset}-r1", caches=base_cache(),
+                       tanks={"1": base_tank()}, maps={})
+            manifest = vd.load_json(pack / "manifest.json")
+            version = vd.load_json(pack / "version.json")
+            version.update(status="active", generated=manifest["generated"],
+                           manifest_sha256=manifest_sha256(pack), content_digest=content_digest(pack, manifest))
+            _write_json(pack / "version.json", version)
+            entries.append({"id": dataset, **version})
+        _write_json(root / "versions.json", {"schema": 1, "datasets": entries})
+        live = Comparisons(datasets, max_inflight=2, warm_reverse=False)
+        release = threading.Event()
+        real_compare_pair = svc.compare_pair
+
+        def slow_compare_pair(base, target, **kwargs):
+            if not release.wait(timeout=10):
+                raise AssertionError("compute stub was not released")
+            return real_compare_pair(base, target, **kwargs)
+
+        svc.compare_pair = slow_compare_pair
+        try:
+            failures: list[RequestError] = []
+
+            def run(pair: tuple[str, str]) -> None:
+                try:
+                    live.compare(pair[0], f"{pair[0]}-r1", pair[1], f"{pair[1]}-r1")
+                except RequestError as error:
+                    failures.append(error)
+
+            busy_pair = ("a", "b")
+            blocked = [("a", "c"), ("b", "c")]
+            workers = [threading.Thread(target=run, args=(pair,)) for pair in blocked]
+            for worker in workers:
+                worker.start()
+            deadline = time.monotonic() + 5
+            while len(live.inflight) < len(blocked) and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert len(live.inflight) == len(blocked), live.inflight.keys()
+            run(busy_pair)
+            assert [error.status for error in failures] == [503], failures
+            release.set()
+            for worker in workers:
+                worker.join(timeout=15)
+                assert not worker.is_alive()
+            assert len(live.results) == len(blocked)
+        finally:
+            svc.compare_pair = real_compare_pair
+            release.set()
+
+
+def test_live_comparison_warms_reverse_pair_for_swap() -> None:
+    # 正向算完的瞬间后台预热反向（同一条真实计算路径）：
+    # 用户切换方向时必须直接命中缓存，而不是再等一次 4-15s 的冷计算。
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        datasets = root / "datasets"
+        entries = []
+        for dataset, hp in (("a", 680), ("b", 700)):
+            pack = datasets / dataset
+            cache = base_cache()
+            cache["1"]["hp"] = hp
+            write_pack(pack, dataset=dataset, release=f"{dataset}-r1", caches=cache,
+                       tanks={"1": base_tank()}, maps={})
+            manifest = vd.load_json(pack / "manifest.json")
+            version = vd.load_json(pack / "version.json")
+            version.update(status="active", generated=manifest["generated"],
+                           manifest_sha256=manifest_sha256(pack), content_digest=content_digest(pack, manifest))
+            _write_json(pack / "version.json", version)
+            entries.append({"id": dataset, **version})
+        _write_json(root / "versions.json", {"schema": 1, "datasets": entries})
+        live = Comparisons(datasets)
+        real_compare_pair = svc.compare_pair
+        calls: list[tuple[str, str]] = []
+        call_lock = threading.Lock()
+
+        def counting_compare_pair(base, target, **kwargs):
+            result = real_compare_pair(base, target, **kwargs)
+            with call_lock:
+                calls.append((pathlib.Path(base).name, pathlib.Path(target).name))
+            return result
+
+        svc.compare_pair = counting_compare_pair
+        try:
+            forward = live.compare("a", "a-r1", "b", "b-r1")
+            reverse_key = (("b", "b-r1", manifest_sha256(datasets / "b")),
+                           ("a", "a-r1", manifest_sha256(datasets / "a")))
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline and (reverse_key not in live.results or len(calls) < 2):
+                time.sleep(0.01)
+            assert reverse_key in live.results, "reverse pair was not warmed"
+            assert sorted(calls) == [("a", "b"), ("b", "a")], calls
+            warmed = live.results[reverse_key]
+            reverse = live.compare("b", "b-r1", "a", "a-r1")
+            assert reverse is warmed
+            assert len(calls) == 2, calls  # 命中预热缓存，不再计算
+            assert reverse is not forward
+            assert reverse["tanks/1.json"]["changes"][0]["old"] == 700
+            assert reverse["tanks/1.json"]["changes"][0]["new"] == 680
+            assert forward["tanks/1.json"]["changes"][0]["old"] == 680
+        finally:
+            svc.compare_pair = real_compare_pair
+
+
+def test_lazy_maps_defers_deep_detail_to_map_detail():
+    # 懒加载：summary 只按 manifest 哈希标注"哪张图变了"（毫秒级），
+    # GLB/grass/destructibles 深比对推迟到 map_detail；两条路径的详情逐字段一致。
+    def scenery_glb(count, extra_names=()):
+        nodes = [{"name": f"tree_{i}.sc2", "mesh": i} for i in range(count)]
+        nodes += [{"name": name, "mesh": len(nodes) + i} for i, name in enumerate(extra_names)]
+        doc = {
+            "asset": {"version": "2.0"},
+            "scene": 0,
+            "scenes": [{"nodes": list(range(len(nodes)))}],
+            "nodes": nodes,
+            "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]} for _ in nodes],
+            "accessors": [{"componentType": 5126, "count": 3, "type": "VEC3",
+                           "min": [0, 0, 0], "max": [0, 0, 0]}],
+            "buffers": [{"byteLength": 36}],
+            "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": 36}],
+        }
+        # GLB 布局：magic/version/total → chunk length/type("JSON")/data
+        payload = json.dumps(doc, separators=(",", ":")).encode("utf-8")
+        header = (b"glTF" + struct.pack("<II", 2, 20 + len(payload))
+                  + struct.pack("<I", len(payload)) + b"JSON")
+        return header + payload
+
+    destructibles_old = {"instances": [{"id": 1, "name": "old", "collision": {"health": 5, "collision_type": 3},
+                                        "type": {"health": 5, "file": "a"}, "pos": [0, 0, 0]}]}
+    destructibles_new = {"instances": [{"id": 1, "name": "old", "collision": {"health": 150, "collision_type": 3},
+                                        "type": {"health": 150, "file": "a"}, "pos": [0, 0, 0]}]}
+    with tempfile.TemporaryDirectory() as tmp:
+        old = pathlib.Path(tmp) / "old"
+        new = pathlib.Path(tmp) / "new"
+        maps_fixture = {1: {"key": "karelia", "display": "Karelia", "space": "karelia"}}
+        write_pack(old, dataset="a", release="a-r1", caches=base_cache(), tanks={"1": base_tank()},
+                   maps=maps_fixture,
+                   extra_files={"map/karelia/scenery.glb": scenery_glb(3),
+                                "map/karelia/grass.bin": bytes(36),
+                                "map/karelia/destructibles.json": destructibles_old})
+        write_pack(new, dataset="b", release="b-r1", caches=base_cache(), tanks={"1": base_tank()},
+                   maps=maps_fixture,
+                   extra_files={"map/karelia/scenery.glb": scenery_glb(3, ("bush02.sc2",)),
+                                "map/karelia/grass.bin": bytes(48),
+                                "map/karelia/destructibles.json": destructibles_new})
+        _, full_res = vd.compare_pair(old, new)
+        _, lazy_res = vd.compare_pair(old, new, lazy_maps=True)
+        full_row = full_res["summary.json"]["maps"][0]
+        lazy_row = lazy_res["summary.json"]["maps"][0]
+        assert "counts" in full_row and "counts" not in lazy_row
+        for key in ("mapId", "key", "display", "displayOld", "variantIds", "categories", "detail"):
+            assert lazy_row[key] == full_row[key], key
+        assert "maps/1.json" in full_res and "maps/1.json" not in lazy_res
+        detail_lazy = vd.map_detail(old, new, vd.load_json(old / "manifest.json"),
+                                    vd.load_json(new / "manifest.json"), 1)
+        assert detail_lazy == full_res["maps/1.json"]
+        assert detail_lazy["scenery"]["added"] == {"bush02.sc2": 1}
+        assert detail_lazy["grass"] == {"old": 3, "new": 4}
+        assert detail_lazy["destructibles"]["healthChanged"] == 2  # collision.health + type.health
+        assert detail_lazy["destructibles"]["collisionTypeChanged"] == 0
+        try:
+            vd.map_detail(old, new, vd.load_json(old / "manifest.json"),
+                          vd.load_json(new / "manifest.json"), 99)
+        except vd.MapNotInPair:
+            pass
+        else:
+            raise AssertionError("a map absent from both datasets must fail closed")
+
+
+def test_live_comparison_serves_map_detail_on_demand():
+    # 服务默认懒加载：summary 不含地图详情资源；maps/<id>.json 按需计算并缓存；
+    # 不在配对里的地图 fail-closed 404。
+    def scenery_glb(count, extra_names=()):
+        nodes = [{"name": f"tree_{i}.sc2", "mesh": i} for i in range(count)]
+        nodes += [{"name": name, "mesh": len(nodes) + i} for i, name in enumerate(extra_names)]
+        doc = {
+            "asset": {"version": "2.0"},
+            "scene": 0,
+            "scenes": [{"nodes": list(range(len(nodes)))}],
+            "nodes": nodes,
+            "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]} for _ in nodes],
+            "accessors": [{"componentType": 5126, "count": 3, "type": "VEC3",
+                           "min": [0, 0, 0], "max": [0, 0, 0]}],
+            "buffers": [{"byteLength": 36}],
+            "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": 36}],
+        }
+        payload = json.dumps(doc, separators=(",", ":")).encode("utf-8")
+        header = (b"glTF" + struct.pack("<II", 2, 20 + len(payload))
+                  + struct.pack("<I", len(payload)) + b"JSON")
+        return header + payload
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        datasets = root / "datasets"
+        entries = []
+        maps_fixture = {1: {"key": "karelia", "display": "Karelia", "space": "karelia"}}
+        for dataset, scenery in (("a", scenery_glb(3)), ("b", scenery_glb(3, ("bush02.sc2",)))):
+            pack = datasets / dataset
+            write_pack(pack, dataset=dataset, release=f"{dataset}-r1", caches=base_cache(),
+                       tanks={"1": base_tank()}, maps=maps_fixture,
+                       extra_files={"map/karelia/scenery.glb": scenery})
+            manifest = vd.load_json(pack / "manifest.json")
+            version = vd.load_json(pack / "version.json")
+            version.update(status="active", generated=manifest["generated"],
+                           manifest_sha256=manifest_sha256(pack), content_digest=content_digest(pack, manifest))
+            _write_json(pack / "version.json", version)
+            entries.append({"id": dataset, **version})
+        _write_json(root / "versions.json", {"schema": 1, "datasets": entries})
+        live = Comparisons(datasets)
+        resources = live.compare("a", "a-r1", "b", "b-r1")
+        assert "maps/1.json" not in resources
+        detail = live.map_resource("a", "a-r1", "b", "b-r1", 1)
+        assert detail["scenery"]["added"] == {"bush02.sc2": 1}
+        assert live.map_resource("a", "a-r1", "b", "b-r1", 1) is detail
+        try:
+            live.map_resource("a", "a-r1", "b", "b-r1", 2)
+        except RequestError as error:
+            assert error.status == 404
+        else:
+            raise AssertionError("a map absent from both datasets must 404")
 
 
 def test_build_pair_compares_each_vehicle_loadout() -> None:
@@ -966,6 +1224,11 @@ def main() -> int:
         test_armor_plate_changes,
         test_mechanics_is_schema_only,
         test_research_clip_is_schema_only,
+        test_live_comparison_keeps_full_pair_matrix_cached,
+        test_live_comparison_rejects_when_inflight_cap_is_saturated,
+        test_live_comparison_warms_reverse_pair_for_swap,
+        test_lazy_maps_defers_deep_detail_to_map_detail,
+        test_live_comparison_serves_map_detail_on_demand,
         test_research_stem_rename_and_unlock_resolution,
         test_items_lobby_icon_is_schema_only,
         test_map_variant_self_key_is_not_new_map,

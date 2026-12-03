@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""`export_ui_elements.py` 的独立回归测试（无 pytest 依赖，不需要客户端）。
+"""`export_ui_elements.py` 的独立回归测试（使用 Pillow，不需要 pytest 或客户端）。
 
 覆盖：
 1. webp 头解析（VP8X / VP8 / VP8L）与 RIFF 长度 fail-closed；
@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import pathlib
 import struct
@@ -133,6 +134,41 @@ def test_dlc_overlay_and_additions() -> None:
         entries = {e["out"]: e for e in status["groups"]["flags"]["entries"]}
         assert entries["flags/flag_text_usa.webp"].get("overlay") is True
         assert entries["flags/flag_text_gold.webp"]["width"] == 8
+
+
+def test_battle_damage_sprite_preserves_client_frame_pixels_and_offset() -> None:
+    from PIL import Image
+
+    with tempfile.TemporaryDirectory() as tmp, _no_dlc():
+        root = pathlib.Path(tmp)
+        source = root / U.GROUP_DIRS["battle-damage"]
+        source.mkdir(parents=True)
+        colors = {"damaged": (255, 190, 0, 80), "destroyed": (255, 17, 0, 140)}
+        image = Image.new("RGBA", (5, 5), (255, 255, 255, 255))
+        image.putpixel((1, 2), colors["damaged"])
+        image.putpixel((2, 2), colors["destroyed"])
+        encoded = io.BytesIO()
+        image.save(encoded, "WEBP", lossless=True)
+        (source / "texture0@2x.packed.webp.dvpl").write_bytes(_dvpl(encoded.getvalue()))
+
+        for name, icons in U.BATTLE_DAMAGE_FRAMES.items():
+            count = max(f for frames in icons.values() for f in frames) + 1
+            rows = ["1 2 1 1 2 4 0"] * count
+            for _, red_frame in icons.values():
+                rows[red_frame] = "2 2 1 1 2 4 0"
+            header = ["1", "texture0@2x.packed.webp", "8 8", str(count)]
+            (source / f"{name}@2x{U.FRAME_SUFFIX}").write_bytes(_dvpl("\n".join(header + rows).encode()))
+
+        out = root / "out"
+        assert U.run(["battle-damage"], root, out, list_only=False) == 0
+        icons = sorted((out / "battle-damage").glob("*.webp"))
+        assert len(icons) == len(U.BATTLE_DAMAGE_SPRITES) == 24
+        for icon in icons:
+            variant = icon.stem.rsplit("-", 1)[1]
+            with Image.open(icon) as result:
+                assert result.size == (8, 8)
+                assert result.getbbox() == (2, 4, 3, 5)
+                assert result.getpixel((2, 4)) == colors[variant]
 
 
 def test_export_and_idempotency() -> None:

@@ -134,6 +134,7 @@ Steam 11.22.0 的 `pe.attachementToJoint` 按 UID 查找直接父实体的骨骼
 | `data/tanks.pb` 坦克数据库 | 本机客户端解包编码（`tools/extract_vehicles.py` → `tools/emit_vehicle_pb.py` + 补充表；BlitzKit 降为对照校验源） | ✅ 完全 | §2.2 |
 | `data/models.pb` 模型定义 | 同上（同批） | ✅ 完全 | §2.3 |
 | `data/cache/models/{id}/*.glb` | **本机客户端**（`tools/export_tank_glb.py` 自产；BlitzKit CDN 仅缺失兜底） | ✅ 已实现并接线 | §2.4 |
+| `glb/{tank_id}/track_damage.glb` | 对应游戏版本的客户端 SC2/SCG，精确选择 `chassis_track_crash_L` 和 `chassis_track_crash_R`。沿用 WotbTools 正常车模坐标、LOD0 与材质 | 可选，`export_tank_glb.py --track-damage-only` 可独立补导 | 11.22.0 本地候选 742 辆 |
 | `data/cache/tank_images/{id}.webp` | **本机客户端**（`tools/export_tank_icons.py` 剥壳字节；BlitzKit 仅缺失兜底） | ✅ 已实现并接线 | §2.5 |
 | `data/game_data/{id}.json` 装甲/碰撞盒 | 本机客户端 DVPL | — | §2.2/§2.3 |
 | `data/tank_cache.json` | `tanks.pb` 派生（纯本地，**不经 WG API**） | ✅ 随 pb | — |
@@ -315,17 +316,22 @@ KeyedArchive 实体树、`wotb_scg.py` 解 PolygonGroup 顶点/索引流 + `GlbB
 
 ### 2.5 封面图 ← 客户端本地
 
-> 现役来源 = 本目录（`tools/export_tank_icons.py` 剥壳裸 webp，738/738）→ 同步进
-> `data/cache/tank_images/`；BlitzKit `fetch-icons` 与运行期懒下载退为缺失兜底。
-> 与 BK 同源同画：alpha 轮廓 100% 一致、RGB 差为 BK 二次重编码噪声（mean 1.79 / max 17）。
+> 现役来源 = 本目录（`tools/export_tank_icons.py` 剥壳裸 webp；**默认 `@2x` 高清档**，
+> 11.22 客户端 742/742；origin `11.22.0-20261126-r3`）→ 同步进 `data/cache/tank_images/`；BlitzKit `fetch-icons` 与运行期
+> 懒下载退为缺失兜底。与 BK 同源同画：alpha 轮廓 100% 一致、RGB 差为 BK 二次重编码噪声
+> （mean 1.79 / max 17）。`@2x` 不是 1x 放大：高频细节约为 1x 双三次上采样的 1.3–1.5 倍
+> （2026-11-26 实测 T-34 / PzIV / Type59 / M48A1 / IS-7），展示层在 320×200 与 HiDPI 下
+> 更清晰；代价是 742 张图标 4.0 MB → 11.3 MB（+7.3 MB）。
 
-- `Data/Gfx/UI/BigTankIcons/<国家标签>-<名字>.packed.webp.dvpl`（2312 个，含 `@2x` 与 `_skinN` 变体）
+- `Data/Gfx/UI/BigTankIcons/<国家标签>-<名字>.packed.webp.dvpl`（11.22：2342 个 = 1171 基础
+  + 1171 `@2x`，另有 `_skinN` 变体）
 - `Data/Gfx/UI/BattleScreenHUD/SmallTankIcons/`（1474 个，128×32，作兜底）
 
 **权威来源 = 客户端逐车声明**：`3d/Tanks/Parameters/<nation>/<stem>.yaml.dvpl` 的
 `bigIconPath` / `smallIconPath`（764 份参数文件中 755 份为逐车文件、全含该字段）——
 **按整文件名（含国家标签）精确解析**（`ussr-IS_2` 必须命中苏联图标，不能归一化后撞上
-同键的 `china-IS2`），738/738 全部由此命中。命名比"标签-模型名"复杂，需一并接受的形态：
+同键的 `china-IS2`），11.22 实测 742/742 全部由此命中、且 742/742 有 `@2x`。命名比
+"标签-模型名"复杂，需一并接受的形态：
 
 1. 国家标签有一处客户端错拼须一并接受：`britsh`（另有 `british`）；
 2. 有些图标名**不带任何国家标签**（如 `Frankentank_event`）；
@@ -339,10 +345,12 @@ KeyedArchive 实体树、`wotb_scg.py` 解 PolygonGroup 顶点/索引流 + `GlbB
 **别的车**（`PzV_PzIV`→`PzIV`、`GB24_Centurion_Mk3`→`Oth41_Centurion_Mk3_S2`），
 宁可留空也不串车。对照诊断用 `tools/compare_tank_icons.py`。
 
-**展示裁剪**：图标字节保持游戏原始画布（256×128，坦克锚定左上、右下留白），
-`export_tank_icons.py --emit-crops` 输出逐车内容框（alpha>0，确定性、无统计判定）
-→ `data/cache/tank_icon_crops.json` → 包内 `tank_images/crops.json`（打包器
-fail-closed）；消费方展示层按框缩放定位。图标重导后须重跑 `--emit-crops`。
+**展示裁剪**：图标字节保持游戏原始画布（默认 `@2x`：512×256 或 256×256；1x 回退：
+256×128 / 128×128；坦克锚定左上、右下留白），`export_tank_icons.py --emit-crops` 输出
+逐车内容框（alpha>0，确定性、无统计判定）→ `data/cache/tank_icon_crops.json` → 包内
+`tank_images/crops.json`（打包器 fail-closed）；消费方展示层按框缩放定位，**不得写死
+256×128**（两种档位/方形画布的尺寸不同，逐车 `canvas_w/canvas_h` 才是权威）。图标重导后
+须重跑 `--emit-crops`。
 
 ### 2.6 客户端关键路径速查
 
@@ -756,7 +764,13 @@ play_wpn_{small|mid|main|large|huge|huge_extra|auto}_3p
 
 ### 2.9 UI 单图元素 ← 客户端 Gfx（国家旗帜 / 勋章 / 技能图标，2026-11-25）
 
-**形态**：下列资源全部是 `*.packed.webp.dvpl`，DVPL 壳内就是 RIFF/WEBP 裸字节
+**模块与乘员状态**：`tools/export_ui_elements.py --group battle-damage` 使用客户端
+`Gfx/UI/DamagedModules/` 下的 `DamagedModulesDamageTankIcon@2x` 与
+`DamagedModulesDamageCrew@2x` 图集。保留黄色受损帧、红色损坏帧的原像素和透明画布偏移，
+输出到 `ui/battle-damage/{部件}-damaged.webp` 与 `{部件}-destroyed.webp`。
+两侧履带共用一组图标，各乘员角色保留原图形。
+
+**其他资源形态**：下列资源是 `*.packed.webp.dvpl`，DVPL 壳内就是 RIFF/WEBP 裸字节
 （VP8X，含 alpha）——**剥壳即得、无需重编码**，与 §2.5 坦克封面同一口径
 （DVPL 校验契约见 §5.3）。`@2x` 是客户端独立资源，按原名保留。**枚举与读取经 DLC
 覆盖层**（`%LOCALAPPDATA%/wotblitz/packs` 优先，见 §5.4）：本机 11.21.0_1 实测 2 个
@@ -863,6 +877,60 @@ fail-closed、幂等、组目录白名单、DLC 覆盖/新增）。图集资源�
 `DamagedModules/` 等的 `texture0.packed.webp.dvpl` + `*.txt.dvpl` 切片描述）**不在本工具
 范围**——消费方需按 §2.6 的图集链自行切片。
 
+### 2.10 车辆机制（TankMechanics）← 客户端 Parameters + Strings/覆盖层（2026-11-26）
+
+**逐车机制清单（权威）**：`Data/3d/Tanks/Parameters/<nation>/<stem>.yaml.dvpl` 的
+`mechanics:` 流式列表（客户端 hangar `VehicleParamsPanel` 消费的
+`vector<eGameplayMechanics>`）。现役 11.22 客户端 771 份 Parameters 中，17 个未进桥表的
+stem（14 个教学 bot + `Cz30_TBT`、`GB144_Cutter`、`Oth99_Relic`）带 19 条声明被跳过；
+导出到资产包的是 **187 辆 / 15 种 / 206 条机制声明**：`LTCamo` 120、
+`AlteredSpotDuration` 13、`InternalTrack` 13、`ReserveAmmo` 13、
+`ShotDispersionStabilizator` 12、`ImprovedDetection` 9、`MovableArmor` 6、`TrayShell` 6、
+`WithoutCrew` 3、`DesertPower` 2、`ATGM` 2、`DraculaTrack` 2、`NotDamageModuls` 2、
+`DoubleShot` 2、`TripleShot` 1（客户端原始 YAML 口径为 225 条，差额即上述未桥接 stem）。
+条目除 `name` 外可带 `localizationValues`（客户端已算好的 `%(ParamNameN)` 文案参数；当前
+只有 TrayShell 使用）与业务字段（如 DesertPower 的 `provision`）。
+
+**TrayShell（突击弹）× 6**：`Pl120_Wz61_Ussar`（23169 Husarz）、`Pl27_SDP_Wz_66T`
+（19841 SDP wz 66 Grom）、`Pl28_SDP_Wz_60`（19329 SDP 60 Gonkiewicza）、
+`Pl29_NC_Wz_70T`（19585 NC 70 Błyskawica）、`Pl30_SDP_Wz58T`（19073 SDP 58 Kilana）、
+`R121_KV4_KTT`（28417 KV-4 KTTS）。车辆 XML 的 `<guns>/<extras><trayShell>` 给出
+`kinds=ARMOR_PIERCING_CR` 与 4 段 `{distance,factor}`：`50/1.4、120/1.2、200/1.0、
+720/0.8`（同车所有炮副本一致）。`sector.distance` = 该段**上界**（文案 “50 m or
+less”）；最后一段的 720 是最大射程，倍率从上一段边界（200 m）起算；只对 kind 命中的
+APCR（标准/金币）生效。导出器把 4 段结构折算成 `ParamName1..10`，与 Parameters 的
+`localizationValues` **逐字比对**，不一致即 fail-closed。
+
+**机制文案**：`Data/Strings/{en,zh-Hans,ru}.yaml.dvpl` 的 `TankMechanics/<Name>` /
+`...Description`（15 组标题 + 13 组说明），缺 `MovableArmorDescription` 与
+`TrayShellDescription`，由**运行时本地化覆盖层**补齐——客户端从
+`https://stufficons.wgcdn.co/localizations/<lang>.yaml` 下载到
+`%LOCALAPPDATA%/wotblitz/DAVAProject/cache/localizations/`。导出时剥除
+`%(highlight_start/end)`、`%%` 还原为 `%`，`%(ParamNameN)` 保留给前端替换。
+`AlteredSpotDuration` 的文案键是 `ReducedSpotDuration`（客户端 UI
+`TankMechanicsButton.yaml` 的 `mechanicsTitle` 映射；其余同名；未知枚举 fail-closed）。
+
+**产物与消费**：
+
+- `python tools/export_tank_mechanics.py`（`--fetch-localizations` 可下载三语覆盖层）→
+  `data/tank_mechanics.json`：`mechanics`（15 种 × 三语标题/说明 + 文案键 + 来源
+  sha256）+ `tanks`（187 辆，按 tank_id）。
+- 打包器复制为包内 `data/tankMechanics.json`（缺文件 fail-closed）。
+- Rust `tank_configs.rs` 读同一文件，把**车级** `mechanics` 原样注入
+  `tank/{id}.json` 顶层（无机制省略；不复制进 config）；WotbTools 坦克百科详情头卡的
+  机制标签（点击弹窗）按当前语言渲染，装甲查看器用 TrayShell 的 `sectors` 按交战距离算伤害。
+- **origin（2026-11-27）**：dataset `11.22.0` → release `11.22.0-20261126-mechanics1`
+  （基于 r3；7843 件，delta 188 = 187 辆 tank + `data/tankMechanics.json`；digest
+  `sha256:7edf65be…`）。`asset_release verify --pack --full`、`dataset.sh link`、公网
+  188/188 文件 sha256 与 WotbTools `deploy/assets/verify.sh` 均 PASS。
+- `tools/test_export_tank_mechanics.py` 锚定 15 种机制、6 辆 TrayShell 的分段/参数与
+  三语文案；Rust 单测 `tank_mechanics_follow_client_parameters` 锚定 28417 / 28689 /
+  无机制车。
+
+**边界**：机制文案是客户端 UI 文案，随客户端版本变化；新增机制/改文案必须重跑导出并
+显式补 `MECHANIC_TEXT_NAME`（未知枚举 fail-closed）。TrayShell 段数固定 4（文案模板
+10 个参数）；出现别的段数必须同步扩展文案模板与前端渲染，不得截断。
+
 ---
 
 ## 三、`tank_id` ↔ 游戏模型名的桥（可由客户端重建）
@@ -946,8 +1014,9 @@ BT-2（1025）：`<armor_8>0<vehicleDamageFactor>0.0</vehicleDamageFactor>`，Bl
      camouflage/skills/strings 全平面增量，内容相同保留原文件；
    - `vehicle-assets`：按 plan.tanks 逐个调用原 `export_tank_glb.py --tank` /
      `export_tank_suspension.py --tank` / `export_tank_tread.py --tank` /
-     `export_tank_icons.py --tank`；图标重新 `--emit-crops`，只覆盖哈希变化的文件，
-     被移除车同步删除；
+     `export_tank_icons.py --tank`；图标默认取 `@2x`（2026-11-26 起）并重新
+     `--emit-crops`，只覆盖哈希变化的文件，被移除车同步删除；审定封面目录
+     （`data/tank_image_overrides`）的字节比对仍用 `--use-1x`（目录以 1x 原图为基准）；
    - `core`（整表重建、只覆盖变化字节）：从 base pack 反向物化 `work/data/`（核心
      pb/cache、game_data、cache/models 等），在 `work/` 下按原顺序运行
      `wotb-agent update-data --force` → `dump-tank-data` → `dump-shell-kinds`；
@@ -1824,6 +1893,7 @@ added/removed）与 `grass`（grass.bin 每实例 12 字节），UI 据此展示
 - `unresolved`：未能配对的引用；非空时 `--strict` 失败，不允许静默丢弃。
 
 **已发布结果（2026-11-28）**：`11.21.0→11.21.0_1` 仅 +1（Relic D3），0 语义变化
+**当前实测（本机，2026-11-27）**：`11.21.0→11.21.0_1` 仅 +1（Relic D3），0 语义变化
 （Rinoceronte 仅模型）；`11.21.0_1→11.22.0` +3 / -0 / ~19 辆（装甲 5、配置 10）、仅模型 7、
 地图 36、schema `mechanics:187` + `stats.clip:249`、unresolved 0；物品 consumables 4 /
 provisions 9，科技树边 0。回归 `tools/test_version_diff.py`（15 例）。
@@ -1874,6 +1944,7 @@ Pz. IV Ankou SP 仅增加此标签，因此从研发列表移至技术记录。�
 `scripts/serve_asset_pack.mjs` 打开资产成功后才返回 HTTP 200。文件缺失时返回 404，文件权限错误返回 403，其他读取错误返回 500。传输开始后发生读取错误时，中断该响应并继续提供其他资源。
 
 `scripts/serve_asset_pack.mjs` 第 5 个参数是 diffs 根目录（默认
+**本地伺服**：`scripts/serve_asset_pack.mjs` 第 5 个参数是 diffs 根目录（默认
 `release/diffs`），路径 `/diffs/...` 与 `/v/<id>/...` 共用同一 origin：
 
 ```bash
@@ -1882,6 +1953,7 @@ node scripts/serve_asset_pack.mjs 8129 release/asset_pack release/datasets relea
 ```
 
 **发布约束**：`/diffs` 不是 dataset manifest 的一部分，也不进对象库的
+**静态 `/diffs` 发布约束**：`/diffs` 不属于 dataset manifest，也不进对象库的
 release 树。发布到 `https://assets.wotbtools.com` 时必须满足：
 
 1. 两边 dataset 的 release 已上线且不可变；
@@ -1892,6 +1964,7 @@ release 树。发布到 `https://assets.wotbtools.com` 时必须满足：
 
 生产 Caddy 的独立路由由 [WotbTools #1127](https://github.com/A158Coke/WotbTools/pull/1127) 部署。索引用 60 秒重新验证，版本对文件用 300 秒。
 2026-11-28 14:22（北京时间）生产 Caddy 部署生效后，`/diffs/` 的 62 个文件（140,079 字节）已全部从公网回读。SHA-256、CORS 和缓存策略均匹配，两个版本对的目录、摘要与三份线上 dataset 版本戳一致。索引 SHA-256 为 `5a59983bf5e332ed3aa493589e9c233a128c49343c51c125821f3e7abea38d86`。
+5. 发布动作属对外变更，需单独确认（本轮只落本地通道与 WotbTools 页面）。
 
 **即时比较（2026-11-28）**。资产 origin 的 `/versions.json` 列出可选版本和发布身份，
 `/v/<id>/{version,manifest}.json` 提供逐版本清单。服务 `tools/serve_version_compare.py`

@@ -99,10 +99,21 @@ protobuf 顶层恰一个字段，字段号 = 标记类型，wire type = 2：
 同一映射为 `letter = 65 + floor((n-1)/3)`、`number = (n-1)%3 + 1`（6 → B3，与
 BZT 战斗日志逐条对应）。域外值不生成标签（保留原始 `cell`）。
 
+### 模块自动维修完成与进度
+
+`module_repair_events` 保留已确认的模块失效及自动恢复到受损的时刻。
+履带的 Type32 失效由同实体、同钟、同侧 `a4`／`9c` 标记，后续同侧 `a0` 与属性 7、9 的空数组同钟时确认恢复。
+观察装置的 `a4` 失效和后续 `a0`／属性 9 清空在两个独立样本与 method16 状态 5、18 分别同钟。
+`a0` 也能表示新受损，匹配前置失效和同钟状态清空才输出。其他部件从明确的 method16 和消耗品读取恢复事件。
+记录包括 `vehicle_eid`、`component_code`、`broken_at`、完成 `clock` 和恢复 `state`。
+
+`module_repair_progress` 保留 Avatar method19 状态码 7 的同部件剩余维修秒数和百分比，接受已确认的机械模块编号 31–38。
+录制端无对应通知时，这两个字段都缺省。旧的履带专用字段可继续读取。
+
 ### 2.2 method38 组件 token → 逐模块损伤（`module_damage_events`）
 
 `method38`（作者射击）尾部组件表 `count × (componentToken u8 + rawState u8)` 逐项展开：
-`victim_eid` + `component`（31 引擎 / 32 弹药架 / 33 油箱 / 34-35 右左履带 / 36 火炮 /
+`victim_eid` + `component`（31 引擎 / 32 弹药架 / 33 油箱 / 34 左履带 / 35 右履带 / 36 火炮 /
 37 炮塔旋转机 / 38 观察装置 / 39 车长 / 40 驾驶员 / 41 炮手 / 43 装填手 / 42 UNKNOWN 禁猜）
 + `rawState`（**0=命中但无新持久负面 / 1=受损或乘员受伤 / 2=critical 禁用族**）。
 他人路径无此包；`module_crew_states`（method16）继续覆盖全车状态事件。

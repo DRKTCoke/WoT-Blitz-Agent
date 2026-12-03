@@ -7,6 +7,7 @@ import json
 import logging
 import pathlib
 import re
+import threading
 from collections import OrderedDict
 from concurrent.futures import Future
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -14,7 +15,7 @@ from threading import Lock
 from urllib.parse import urlsplit
 
 from asset_release import DATASET_ID_RE, ReleaseError, content_digest, load_manifest, load_version, manifest_sha256
-from version_diff import DiffError, compare_pair, load_json
+from version_diff import DiffError, MapNotInPair, compare_pair, load_json, map_detail
 
 RELEASE = r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}"
 RESOURCE = r"(?:summary|items|meta)\.json|(?:tanks|maps)/[0-9]+\.json"
@@ -28,13 +29,24 @@ class RequestError(Exception):
 
 
 class Comparisons:
-    def __init__(self, datasets: pathlib.Path, asset_root: pathlib.Path | None = None):
+    def __init__(self, datasets: pathlib.Path, asset_root: pathlib.Path | None = None,
+                 *, max_results: int = 64, max_inflight: int = 4, warm_reverse: bool = True,
+                 lazy_maps: bool = True):
         self.datasets = datasets.resolve()
         self.asset_root = asset_root.resolve() if asset_root else self.datasets.parent
         if not self.datasets.is_relative_to(self.asset_root):
             raise ValueError("datasets root must be inside the asset root")
+        # 冷计算一次要加载两份数据集的全部坦克/地图（实测 4-15s），缓存必须装下全部
+        # 有序配对（N 个 dataset 即 N*(N-1) 条），否则被挤出的配对会整段重算。
+        self.max_results = max_results
+        self.max_inflight = max_inflight
+        self.warm_reverse = warm_reverse
+        # 懒加载地图：summary 只按 manifest 哈希标注"哪张图变了"（毫秒级），
+        # GLB/destructibles 深比对推迟到用户展开该图的 maps/<id>.json 请求。
+        self.lazy_maps = lazy_maps
         self.lock = Lock()
         self.results: OrderedDict = OrderedDict()
+        self.map_results: OrderedDict = OrderedDict()
         self.inflight: dict[tuple, Future] = {}
 
     def snapshot(self, catalog: dict, dataset: str, release: str) -> tuple[pathlib.Path, dict]:
@@ -52,7 +64,8 @@ class Comparisons:
             raise RequestError(409, "Dataset version does not match the catalog")
         return pack, version
 
-    def compare(self, source: str, source_release: str, target: str, target_release: str) -> dict:
+    def _resolve_snapshots(self, source: str, source_release: str,
+                           target: str, target_release: str) -> tuple[tuple, list]:
         if not DATASET_ID_RE.fullmatch(source) or not DATASET_ID_RE.fullmatch(target) or source == target:
             raise RequestError(400, "Choose two different dataset IDs")
         catalog = load_json(self.datasets.parent / "versions.json")
@@ -61,16 +74,51 @@ class Comparisons:
         by_id = {entry["id"]: entry for entry in catalog["datasets"]}
         snapshots = [self.snapshot(by_id, source, source_release), self.snapshot(by_id, target, target_release)]
         key = tuple((v["dataset_id"], v["release"], v["manifest_sha256"]) for _, v in snapshots)
+        return key, snapshots
+
+    def compare(self, source: str, source_release: str, target: str, target_release: str) -> dict:
+        key, snapshots = self._resolve_snapshots(source, source_release, target, target_release)
         with self.lock:
             if key in self.results:
                 self.results.move_to_end(key)
                 return self.results[key]
             existing = self.inflight.get(key)
             if existing is None:
-                if len(self.inflight) >= 2:
+                if len(self.inflight) >= self.max_inflight:
                     raise RequestError(503, "Comparison service is busy. Try again.")
                 pending: Future = Future()
                 self.inflight[key] = pending
+
+        if existing is not None:
+            return existing.result()
+        result = self._run_compute(key, snapshots, pending)
+        # 切换方向是同一个配对的反向请求（独立缓存键，冷计算同样是 4-15s）。
+        # 正向算完的瞬间在后台用同一条真实计算路径把反向预热掉，用户交换方向时直接命中缓存。
+        if self.warm_reverse:
+            self._warm_reverse(snapshots)
+        return result
+
+    def map_resource(self, source: str, source_release: str,
+                     target: str, target_release: str, map_id: int) -> dict:
+        key, snapshots = self._resolve_snapshots(source, source_release, target, target_release)
+        detail_key = (*key, "map", map_id)
+        with self.lock:
+            cached = self.map_results.get(detail_key)
+            if cached is not None:
+                self.map_results.move_to_end(detail_key)
+                return cached
+            pair = self.results.get(key)
+            if pair is not None:
+                detail = pair.get("_details", {}).get(map_id)
+                if detail is not None:
+                    self.map_results[detail_key] = detail
+                    return detail
+            existing = self.inflight.get(detail_key)
+            if existing is None:
+                if len(self.inflight) >= self.max_inflight:
+                    raise RequestError(503, "Comparison service is busy. Try again.")
+                pending: Future = Future()
+                self.inflight[detail_key] = pending
 
         if existing is not None:
             return existing.result()
@@ -80,10 +128,35 @@ class Comparisons:
                 if (manifest_sha256(pack) != version["manifest_sha256"]
                         or content_digest(pack, manifest) != version["content_digest"]):
                     raise RequestError(409, "Dataset manifest does not match the catalog")
-            _, resources = compare_pair(snapshots[0][0], snapshots[1][0])
+            detail = map_detail(snapshots[0][0], snapshots[1][0],
+                                load_manifest(snapshots[0][0]), load_manifest(snapshots[1][0]), map_id)
+            with self.lock:
+                self.map_results[detail_key] = detail
+                if len(self.map_results) > self.max_results:
+                    self.map_results.popitem(last=False)
+            pending.set_result(detail)
+            return detail
+        except MapNotInPair as error:
+            pending.set_exception(error)
+            raise RequestError(404, str(error)) from error
+        except Exception as error:
+            pending.set_exception(error)
+            raise
+        finally:
+            with self.lock:
+                self.inflight.pop(detail_key)
+
+    def _run_compute(self, key: tuple, snapshots: list, pending: Future) -> dict:
+        try:
+            for pack, version in snapshots:
+                manifest = load_manifest(pack)
+                if (manifest_sha256(pack) != version["manifest_sha256"]
+                        or content_digest(pack, manifest) != version["content_digest"]):
+                    raise RequestError(409, "Dataset manifest does not match the catalog")
+            _, resources = compare_pair(snapshots[0][0], snapshots[1][0], lazy_maps=self.lazy_maps)
             with self.lock:
                 self.results[key] = resources
-                if len(self.results) > 8:
+                if len(self.results) > self.max_results:
                     self.results.popitem(last=False)
             pending.set_result(resources)
             return resources
@@ -93,6 +166,27 @@ class Comparisons:
         finally:
             with self.lock:
                 self.inflight.pop(key)
+
+    def _warm_reverse(self, snapshots: list) -> None:
+        reverse = list(reversed(snapshots))
+        reverse_key = tuple((v["dataset_id"], v["release"], v["manifest_sha256"]) for _, v in reverse)
+        with self.lock:
+            if reverse_key in self.results or reverse_key in self.inflight:
+                return
+            # 预热是尽力而为：槽位被真实请求占满时直接放弃，绝不挤掉用户请求。
+            if len(self.inflight) >= self.max_inflight:
+                return
+            pending: Future = Future()
+            self.inflight[reverse_key] = pending
+
+        def warm() -> None:
+            try:
+                self._run_compute(reverse_key, reverse, pending)
+            except Exception:
+                # 预热失败留给下一次真实请求按常规路径重算；future 已带异常，不吞并发等待者。
+                pass
+
+        threading.Thread(target=warm, name="compare-warm-reverse", daemon=True).start()
 
 
 def handler_for(service: Comparisons):
@@ -109,9 +203,14 @@ def handler_for(service: Comparisons):
                 if not match:
                     raise RequestError(404, "Comparison resource not found")
                 *sides, resource = match.groups()
-                result = service.compare(*sides).get(resource)
-                if result is None:
-                    raise RequestError(404, "Comparison resource not found")
+                map_match = re.fullmatch(r"maps/([0-9]+)\.json", resource)
+                if map_match:
+                    # 地图详情按需计算：懒加载模式下 summary 不含深比对，展开单张图时才算。
+                    result = service.map_resource(*sides, int(map_match.group(1)))
+                else:
+                    result = service.compare(*sides).get(resource)
+                    if result is None:
+                        raise RequestError(404, "Comparison resource not found")
             except RequestError as error:
                 self.send_json(error.status, {"error": str(error)})
             except (DiffError, ReleaseError, OSError, KeyError, TypeError, ValueError):

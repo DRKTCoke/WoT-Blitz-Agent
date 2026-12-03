@@ -48,6 +48,11 @@ class DiffError(RuntimeError):
     pass
 
 
+class MapNotInPair(DiffError):
+    """请求的地图不在这对数据集的共同集合里（或该图无任何变化），没有详情可给。"""
+    pass
+
+
 # ---------------------------------------------------------------------------
 # 基础工具
 # ---------------------------------------------------------------------------
@@ -1484,8 +1489,183 @@ def grass_instance_count(path: pathlib.Path) -> int | None:
     return size // 12
 
 
+def _map_group_result(old_pack: pathlib.Path, new_pack: pathlib.Path,
+                      old_manifest: dict, new_manifest: dict,
+                      group: str, old_values: list, new_values: list, *,
+                      include_deep: bool) -> tuple[str, dict, dict | None] | None:
+    """单个地图组的分类行与详情。
+
+    include_deep=False 时跳过 GLB 场景 / grass.bin / destructibles 深比对（懒加载）：
+    行只剩身份与便宜的 manifest 哈希分类（categories/files 与完整模式逐位一致），
+    counts 与详情由 `map_detail` 在用户展开该地图时再算。
+    返回 (kind, row, detail)，kind ∈ {"maps", "presentationOnly"}；组内无任何变化时 None。
+    """
+    old_keys = {str(e.get("key")) for _, e in old_values if e.get("key")}
+    new_keys = {str(e.get("key")) for _, e in new_values if e.get("key")}
+    old_base_key = min(old_keys, key=lambda k: (len(k), k), default=group)
+    new_base_key = min(new_keys, key=lambda k: (len(k), k), default=group)
+    base_id = next((mid for mid, e in new_values if str(e.get("key")) == new_base_key),
+                   min(map_id for map_id, _ in new_values))
+    new_display = next((e.get("display") for mid, e in new_values if mid == base_id), None)
+    old_base_id = next((mid for mid, e in old_values if str(e.get("key")) == old_base_key),
+                       min(map_id for map_id, _ in old_values))
+    old_display = next((e.get("display") for mid, e in old_values if mid == old_base_id), None)
+    variant_ids = [map_id for map_id, _ in new_values]
+    categories: list[str] = []
+    files: dict[str, bool] = {}
+    other_changed = False
+    for family, names in MAP_FAMILIES.items():
+        changed = False
+        for name in names:
+            if file_changed_pair(
+                old_pack, new_pack, old_manifest, new_manifest,
+                f"map/{old_base_key}/{name}", f"map/{new_base_key}/{name}",
+            ):
+                changed = True
+                break
+        files[family] = changed
+        if changed:
+            categories.append(family)
+    # 场景物件/草地实例计数：GLB 每实例一个节点、grass.bin 每实例 12 字节（导出器契约）。
+    scenery_diff: dict = {"old": None, "new": None, "added": {}, "removed": {}}
+    grass_diff: dict = {"old": None, "new": None}
+    destructibles: dict = {
+        "healthChanged": 0, "instancesAdded": 0, "instancesRemoved": 0,
+        "collisionTypeChanged": 0, "renamed": 0,
+    }
+    if include_deep:
+        if files.get("scenery"):
+            old_scenery = glb_scene_instances(old_pack / "map" / old_base_key / "scenery.glb")
+            new_scenery = glb_scene_instances(new_pack / "map" / new_base_key / "scenery.glb")
+            if old_scenery is not None and new_scenery is not None:
+                added = new_scenery["names"] - old_scenery["names"]
+                removed = old_scenery["names"] - new_scenery["names"]
+                scenery_diff = {
+                    "old": old_scenery["count"],
+                    "new": new_scenery["count"],
+                    "added": dict(sorted(added.items())),
+                    "removed": dict(sorted(removed.items())),
+                }
+        if files.get("grass"):
+            old_grass = grass_instance_count(old_pack / "map" / old_base_key / "grass.bin")
+            new_grass = grass_instance_count(new_pack / "map" / new_base_key / "grass.bin")
+            if old_grass is not None and new_grass is not None:
+                grass_diff = {"old": old_grass, "new": new_grass}
+        # 变体目录按 variant 标签配对；11.22 新物化的变体目录没有旧侧对应项，
+        # 不当作内容变化（其共享资产已由 base key 覆盖）。
+        old_variants = {
+            str(e.get("variant")): str(e.get("key"))
+            for _, e in old_values
+            if e.get("variant") and str(e.get("key")) != old_base_key
+        }
+        new_variants = {
+            str(e.get("variant")): str(e.get("key"))
+            for _, e in new_values
+            if e.get("variant") and str(e.get("key")) != new_base_key
+        }
+        for tag in sorted(set(old_variants) & set(new_variants)):
+            for name in ("destructibles.json", "terrain.json", "scenery.glb", "lighting.json"):
+                if file_changed_pair(
+                    old_pack, new_pack, old_manifest, new_manifest,
+                    f"map/{old_variants[tag]}/{name}", f"map/{new_variants[tag]}/{name}",
+                ):
+                    other_changed = True
+                    break
+        destructibles = diff_destructibles(
+            old_pack / "map" / old_base_key / "destructibles.json",
+            new_pack / "map" / new_base_key / "destructibles.json",
+        )
+    if other_changed:
+        files["variantContent"] = True
+        if "variantContent" not in categories:
+            categories.append("variantContent")
+    presentation = {
+        "ground": file_changed_pair(
+            old_pack, new_pack, old_manifest, new_manifest,
+            f"map/{old_base_key}/ground.webp", f"map/{new_base_key}/ground.webp"),
+        "mini": file_changed_pair(
+            old_pack, new_pack, old_manifest, new_manifest,
+            f"map/{old_base_key}/mini.webp", f"map/{new_base_key}/mini.webp"),
+        "map2d": file_changed_pair(
+            old_pack, new_pack, old_manifest, new_manifest,
+            f"map2d/{old_base_key}.webp", f"map2d/{new_base_key}.webp"),
+        "cover": file_changed_pair(
+            old_pack, new_pack, old_manifest, new_manifest,
+            f"cover/{old_base_key}.webp", f"cover/{new_base_key}.webp"),
+    }
+    gameplay_changed = any(files.get(name) for name in MAP_FAMILIES)
+    presentation_changed = any(presentation.values())
+    if not gameplay_changed and not presentation_changed:
+        return None
+    row = {
+        "mapId": base_id,
+        "key": new_base_key,
+        "display": new_display or old_display or new_base_key,
+        "displayOld": old_display,
+        "variantIds": variant_ids,
+        "categories": categories,
+        "detail": f"maps/{base_id}.json",
+    }
+    if include_deep:
+        row["counts"] = {
+            "destructibleHealthChanged": destructibles["healthChanged"],
+            "destructibleInstancesAdded": destructibles["instancesAdded"],
+            "destructibleInstancesRemoved": destructibles["instancesRemoved"],
+            "destructibleCollisionTypeChanged": destructibles["collisionTypeChanged"],
+            "destructibleRenamed": destructibles["renamed"],
+            "variantDirsChanged": 1 if files.get("variantContent") else 0,
+            "sceneryOld": scenery_diff["old"],
+            "sceneryNew": scenery_diff["new"],
+            "sceneryAdded": sum(scenery_diff["added"].values()),
+            "sceneryRemoved": sum(scenery_diff["removed"].values()),
+            "grassOld": grass_diff["old"],
+            "grassNew": grass_diff["new"],
+        }
+        detail = {
+            "schema": SCHEMA,
+            "mapId": base_id,
+            "from": {"key": old_base_key, "display": old_display, "variantIds": [mid for mid, _ in old_values]},
+            "to": {"key": new_base_key, "display": new_display, "variantIds": variant_ids},
+            "categories": categories,
+            "files": files,
+            "destructibles": destructibles,
+            "scenery": scenery_diff,
+            "grass": grass_diff,
+            "presentation": presentation,
+            "preview": {"fromKey": old_base_key, "toKey": new_base_key},
+        }
+    else:
+        detail = None
+    return ("maps" if gameplay_changed else "presentationOnly", row, detail)
+
+
+def map_detail(old_pack: pathlib.Path, new_pack: pathlib.Path,
+               old_manifest: dict, new_manifest: dict, map_id: int) -> dict:
+    """单张地图的完整差异详情（懒加载入口）：仅在被请求时做 GLB/destructibles 深比对。
+
+    输出与 `diff_maps` 完整模式写入 `_details` 的结构逐字段一致。
+    """
+    old_index = map_index(old_pack)
+    new_index = map_index(new_pack)
+    spaces = repo_map_spaces()
+    old_groups = map_groups(old_index, spaces)
+    new_groups = map_groups(new_index, spaces)
+    old_group = next((base for base, values in old_groups.items()
+                      if any(mid == map_id for mid, _ in values)), None)
+    if old_group is None or old_group not in new_groups:
+        raise MapNotInPair(f"map {map_id} is not present in both datasets")
+    result = _map_group_result(old_pack, new_pack, old_manifest, new_manifest,
+                               old_group, old_groups[old_group], new_groups[old_group],
+                               include_deep=True)
+    if result is None:
+        raise MapNotInPair(f"map {map_id} has no gameplay or presentation change in this pair")
+    _, _, detail = result
+    return detail
+
+
 def diff_maps(old_pack: pathlib.Path, new_pack: pathlib.Path,
-              old_manifest: dict, new_manifest: dict) -> dict:
+              old_manifest: dict, new_manifest: dict,
+              *, lazy_maps: bool = False) -> dict:
     old_index = map_index(old_pack)
     new_index = map_index(new_pack)
     spaces = repo_map_spaces()
@@ -1535,143 +1715,15 @@ def diff_maps(old_pack: pathlib.Path, new_pack: pathlib.Path,
             out["variantRemoved"].append({"mapId": map_id, "key": found.get("key"), "display": found.get("display")})
 
     for group in sorted(set(old_groups) & set(new_groups)):
-        old_values = old_groups[group]
-        new_values = new_groups[group]
-        old_keys = {str(e.get("key")) for _, e in old_values if e.get("key")}
-        new_keys = {str(e.get("key")) for _, e in new_values if e.get("key")}
-        old_base_key = min(old_keys, key=lambda k: (len(k), k), default=group)
-        new_base_key = min(new_keys, key=lambda k: (len(k), k), default=group)
-        base_id = next((mid for mid, e in new_values if str(e.get("key")) == new_base_key),
-                       min(map_id for map_id, _ in new_values))
-        new_display = next((e.get("display") for mid, e in new_values if mid == base_id), None)
-        old_base_id = next((mid for mid, e in old_values if str(e.get("key")) == old_base_key),
-                           min(map_id for map_id, _ in old_values))
-        old_display = next((e.get("display") for mid, e in old_values if mid == old_base_id), None)
-        variant_ids = [map_id for map_id, _ in new_values]
-        categories: list[str] = []
-        files: dict[str, bool] = {}
-        other_changed = False
-        for family, names in MAP_FAMILIES.items():
-            changed = False
-            for name in names:
-                if file_changed_pair(
-                    old_pack, new_pack, old_manifest, new_manifest,
-                    f"map/{old_base_key}/{name}", f"map/{new_base_key}/{name}",
-                ):
-                    changed = True
-                    break
-            files[family] = changed
-            if changed:
-                categories.append(family)
-        # 场景物件/草地实例计数：GLB 每实例一个节点、grass.bin 每实例 12 字节（导出器契约）。
-        scenery_diff: dict = {"old": None, "new": None, "added": {}, "removed": {}}
-        grass_diff: dict = {"old": None, "new": None}
-        if files.get("scenery"):
-            old_scenery = glb_scene_instances(old_pack / "map" / old_base_key / "scenery.glb")
-            new_scenery = glb_scene_instances(new_pack / "map" / new_base_key / "scenery.glb")
-            if old_scenery is not None and new_scenery is not None:
-                added = new_scenery["names"] - old_scenery["names"]
-                removed = old_scenery["names"] - new_scenery["names"]
-                scenery_diff = {
-                    "old": old_scenery["count"],
-                    "new": new_scenery["count"],
-                    "added": dict(sorted(added.items())),
-                    "removed": dict(sorted(removed.items())),
-                }
-        if files.get("grass"):
-            old_grass = grass_instance_count(old_pack / "map" / old_base_key / "grass.bin")
-            new_grass = grass_instance_count(new_pack / "map" / new_base_key / "grass.bin")
-            if old_grass is not None and new_grass is not None:
-                grass_diff = {"old": old_grass, "new": new_grass}
-        # 变体目录按 variant 标签配对；11.22 新物化的变体目录没有旧侧对应项，
-        # 不当作内容变化（其共享资产已由 base key 覆盖）。
-        old_variants = {
-            str(e.get("variant")): str(e.get("key"))
-            for _, e in old_values
-            if e.get("variant") and str(e.get("key")) != old_base_key
-        }
-        new_variants = {
-            str(e.get("variant")): str(e.get("key"))
-            for _, e in new_values
-            if e.get("variant") and str(e.get("key")) != new_base_key
-        }
-        for tag in sorted(set(old_variants) & set(new_variants)):
-            for name in ("destructibles.json", "terrain.json", "scenery.glb", "lighting.json"):
-                if file_changed_pair(
-                    old_pack, new_pack, old_manifest, new_manifest,
-                    f"map/{old_variants[tag]}/{name}", f"map/{new_variants[tag]}/{name}",
-                ):
-                    other_changed = True
-                    break
-        if other_changed:
-            files["variantContent"] = True
-            if "variantContent" not in categories:
-                categories.append("variantContent")
-        destructibles = diff_destructibles(
-            old_pack / "map" / old_base_key / "destructibles.json",
-            new_pack / "map" / new_base_key / "destructibles.json",
-        )
-        presentation = {
-            "ground": file_changed_pair(
-                old_pack, new_pack, old_manifest, new_manifest,
-                f"map/{old_base_key}/ground.webp", f"map/{new_base_key}/ground.webp"),
-            "mini": file_changed_pair(
-                old_pack, new_pack, old_manifest, new_manifest,
-                f"map/{old_base_key}/mini.webp", f"map/{new_base_key}/mini.webp"),
-            "map2d": file_changed_pair(
-                old_pack, new_pack, old_manifest, new_manifest,
-                f"map2d/{old_base_key}.webp", f"map2d/{new_base_key}.webp"),
-            "cover": file_changed_pair(
-                old_pack, new_pack, old_manifest, new_manifest,
-                f"cover/{old_base_key}.webp", f"cover/{new_base_key}.webp"),
-        }
-        gameplay_changed = any(files.get(name) for name in MAP_FAMILIES)
-        presentation_changed = any(presentation.values())
-        if not gameplay_changed and not presentation_changed:
+        result = _map_group_result(old_pack, new_pack, old_manifest, new_manifest,
+                                   group, old_groups[group], new_groups[group],
+                                   include_deep=not lazy_maps)
+        if result is None:
             continue
-        counts = {
-            "destructibleHealthChanged": destructibles["healthChanged"],
-            "destructibleInstancesAdded": destructibles["instancesAdded"],
-            "destructibleInstancesRemoved": destructibles["instancesRemoved"],
-            "destructibleCollisionTypeChanged": destructibles["collisionTypeChanged"],
-            "destructibleRenamed": destructibles["renamed"],
-            "variantDirsChanged": 1 if files.get("variantContent") else 0,
-            "sceneryOld": scenery_diff["old"],
-            "sceneryNew": scenery_diff["new"],
-            "sceneryAdded": sum(scenery_diff["added"].values()),
-            "sceneryRemoved": sum(scenery_diff["removed"].values()),
-            "grassOld": grass_diff["old"],
-            "grassNew": grass_diff["new"],
-        }
-        detail_name = f"maps/{base_id}.json"
-        row = {
-            "mapId": base_id,
-            "key": new_base_key,
-            "display": new_display or old_display or new_base_key,
-            "displayOld": old_display,
-            "variantIds": variant_ids,
-            "categories": categories,
-            "counts": counts,
-            "detail": detail_name,
-        }
-        if gameplay_changed:
-            out["maps"].append(row)
-        else:
-            out["presentationOnly"].append(row)
-        detail = {
-            "schema": SCHEMA,
-            "mapId": base_id,
-            "from": {"key": old_base_key, "display": old_display, "variantIds": [mid for mid, _ in old_values]},
-            "to": {"key": new_base_key, "display": new_display, "variantIds": variant_ids},
-            "categories": categories,
-            "files": files,
-            "destructibles": destructibles,
-            "scenery": scenery_diff,
-            "grass": grass_diff,
-            "presentation": presentation,
-            "preview": {"fromKey": old_base_key, "toKey": new_base_key},
-        }
-        out.setdefault("_details", {}).setdefault(base_id, detail)
+        kind, row, detail = result
+        out[kind].append(row)
+        if detail is not None:
+            out.setdefault("_details", {}).setdefault(row["mapId"], detail)
     out["added"].sort(key=lambda item: item["mapId"])
     out["removed"].sort(key=lambda item: item["mapId"])
     out["variantAdded"].sort(key=lambda item: item["mapId"])
@@ -1955,7 +2007,8 @@ def diff_tank(
 # 单对构建
 # ---------------------------------------------------------------------------
 def compare_pair(base_dir: pathlib.Path, target_dir: pathlib.Path, *,
-                 strict: bool = False, allow_variants: bool = True) -> tuple[dict, dict]:
+                 strict: bool = False, allow_variants: bool = True,
+                 lazy_maps: bool = False) -> tuple[dict, dict]:
     base_id = dataset_identity(base_dir)
     target_id = dataset_identity(target_dir)
     if not allow_variants and (base_id["variant"] or target_id["variant"]):
@@ -2077,7 +2130,8 @@ def compare_pair(base_dir: pathlib.Path, target_dir: pathlib.Path, *,
             "status": "removed", "categories": ["removed"], "chips": [], "detail": None,
         })
 
-    map_diff = diff_maps(base_dir, target_dir, old_manifest, new_manifest)
+    map_diff = diff_maps(base_dir, target_dir, old_manifest, new_manifest,
+                         lazy_maps=lazy_maps)
     manifest_diff = diff_manifest(old_manifest, new_manifest)
     tech_tree = diff_tech_tree(old_tree, new_tree, all_module_stems(old_research), all_module_stems(new_research))
     items, item_changes = diff_items(old_items, new_items, research_vehicle_names(old_research, old_cache),
