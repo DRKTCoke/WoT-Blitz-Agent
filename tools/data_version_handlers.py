@@ -24,7 +24,8 @@ import pack_incremental as P
 from plan_data_version import CORE_PLANES, NON_DATA_PLANES
 ASSET_PLANES = {"vehicle-xml", "vehicle-params", "vehicle-model", "vehicle-textures",
                 "tank-icons"}
-RESEARCH_PLANES = {"vehicle-xml", "vehicle-roster", "shared-xml", "techtree", "strings"}
+RESEARCH_PLANES = {"vehicle-xml", "vehicle-roster", "shared-xml", "techtree", "strings",
+                   "research-crew"}
 
 
 @dataclass
@@ -46,6 +47,8 @@ class Context:
     # update-data --offline 的 roster 即含新车；vehicle-assets 逐车导出也读它（新车不在
     # base pb 里）。默认 None = 沿用 base pb（原行为，纯数值更新不受影响）。
     pb_dir: pathlib.Path | None = None
+    # 整表重导全部对战图（大版本/导出器口径统一）；默认 False = 只导 plan 变化 space。
+    maps_all: bool = False
     report: dict = field(default_factory=lambda: {"handlers": {}})
 
     @property
@@ -391,6 +394,25 @@ def _copy_first(out: pathlib.Path, rel: str, srcs: list[pathlib.Path],
     return True
 
 
+def _install_base_destructibles(out: pathlib.Path, base_by_space: dict[str, str],
+                                spaces: set[str], cache: pathlib.Path,
+                                report: dict[str, int]) -> None:
+    """把重导后的 base key destructibles 覆盖进 pack。
+
+    `_materialize_map` 在逐 space 导出阶段就会复制 destructibles，而类型库
+    （maps-types）的重导在整表变体重建之前才执行——若不补这一步，base key 会一直
+    沿用 base pack 的旧实例表（变体目录却拿到新表），出现同 space 内 base/变体
+    数据代际不一致（2026-11-26 11.22 发布实测：碰撞体改名/类型/耐久全部漏在 base）。
+    """
+    for space in sorted(spaces):
+        key = base_by_space.get(space)
+        if not key:
+            continue
+        src = cache / key / "destructibles.json"
+        if src.is_file():
+            _copy_first(out, f"map/{key}/destructibles.json", [src], report)
+
+
 def _refresh_terrain_json(out: pathlib.Path, key: str, space: str, cache: pathlib.Path,
                           report: dict[str, int]) -> None:
     """沿用打包器口径，用已有 terrain bin + 新 sidecar 的世界尺度刷新 terrain.json。"""
@@ -451,7 +473,7 @@ def _materialize_map(out: pathlib.Path, key: str, space: str, cache: pathlib.Pat
 
 class MapsHandler:
     name = "maps"
-    planes = {"maps"}
+    planes = {"maps", "maps-types"}
 
     def active(self, ctx: Context) -> bool:
         return bool(ctx.active & self.planes)
@@ -477,7 +499,10 @@ class MapsHandler:
             if existing:
                 first = rows[0]["key"]
                 base_by_space[space] = first if first in existing else existing[0]
-        changed_spaces = set(ctx.plan.get("maps") or {})
+        changed_spaces = set(by_space) if ctx.maps_all else set(ctx.plan.get("maps") or {})
+        # 全局可破坏物类型库变化 ⇒ 所有地图的 destructibles.json 都要按新类型库重导
+        # （类型库是跨图联表源，不是某张图的本地资产）。
+        types_changed = "maps-types" in ctx.active
         ground_by_space: dict[str, bool] = {}
         for space in sorted(changed_spaces):
             rows = by_space.get(space) or []
@@ -501,34 +526,40 @@ class MapsHandler:
 
         if not ctx.dry_run:
             # 未变化 space 的 destructibles 直接复用 base pack（variant 目录优先），
-            # 避免为了整表变体重建而重导全客户端。
-            for space, rows in by_space.items():
-                if space in changed_spaces:
-                    continue
-                base_key = base_by_space.get(space)
-                for row in rows:
-                    src = ctx.out / "map" / row["key"] / "destructibles.json"
-                    if not src.is_file() and base_key:
-                        src = ctx.out / "map" / base_key / "destructibles.json"
-                    if src.is_file():
-                        dst = work_maps / row["key"] / "destructibles.json"
-                        dst.parent.mkdir(parents=True, exist_ok=True)
-                        shutil.copy2(src, dst)
-        # 变化 space：重导该 space 全部 key 的 destructibles，供整表变体重建。
+            # 避免为了整表变体重建而重导全客户端。类型库变化时不复用（见下）。
+            if not types_changed:
+                for space, rows in by_space.items():
+                    if space in changed_spaces:
+                        continue
+                    base_key = base_by_space.get(space)
+                    for row in rows:
+                        src = ctx.out / "map" / row["key"] / "destructibles.json"
+                        if not src.is_file() and base_key:
+                            src = ctx.out / "map" / base_key / "destructibles.json"
+                        if src.is_file():
+                            dst = work_maps / row["key"] / "destructibles.json"
+                            dst.parent.mkdir(parents=True, exist_ok=True)
+                            shutil.copy2(src, dst)
+        # 变化 space（或全局类型库变化）：重导 destructibles，供整表变体重建。
         cmd = [sys.executable, "-I", str(TOOLS / "export_map_destructibles.py"),
                "--game-data", str(ctx.game_data), "--output-dir", str(work_maps)]
         for row in registry:
-            if row["space"] in changed_spaces:
+            if types_changed or row["space"] in changed_spaces:
                 cmd += ["--map", row["key"]]
-        if any(row["space"] in changed_spaces for row in registry):
+        if types_changed or any(row["space"] in changed_spaces for row in registry):
             _run(ctx, cmd)
+        if not ctx.dry_run:
+            # 类型库变化会重导全部 space 的 destructibles；base key 的落盘必须在
+            # 逐 space 的 _materialize_map 之后补一次（见 _install_base_destructibles）。
+            _install_base_destructibles(ctx.out, base_by_space,
+                                        changed_spaces, work_maps, report)
 
         if ctx.dry_run:
             ctx.report["handlers"][self.name] = {"dryRun": True,
-                                                 "spaces": sorted(ctx.plan.get("maps") or {})}
+                                                 "spaces": sorted(changed_spaces)}
             return
         # ground 合成：render 缺失即失败，不能把 raw ground 当作成品发布。
-        for space in sorted(ctx.plan.get("maps") or {}):
+        for space in sorted(changed_spaces):
             if not ground_by_space.get(space):
                 continue  # 只改了 scenery/光照等，ground 未写入，不能对共享 inode 再合成
             key = base_by_space[space]

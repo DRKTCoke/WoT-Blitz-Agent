@@ -936,6 +936,253 @@ LOADOUT_SLOTS = {"consumables": "consumableSlots", "provisions": "provisionSlots
 ITEM_CATALOGS = (*LOADOUT_SLOTS, "devices", "skills", "camouflage", "consumables_default")
 
 
+APPEARANCE_CATALOGS = {"attachments": "attachments", "camouflage": "camouflageAppearance", "garage": "garages"}
+
+# 变化行里直接携带旧/新值的字段（值小、可读）。挂载矩阵、动画场景图等
+# 大结构只报“变了”，不把整份结构塞进 items.json。
+APPEARANCE_VALUE_FIELDS = {
+    "attachments": {"identity", "rarity", "previews"},
+    "camouflageAppearance": {"identity", "rarity", "appearance", "tiles", "registration",
+                             "previews", "cover"},
+    "garages": {"identity", "default", "layout", "lighting", "missingTextures",
+                "environment", "scene"},
+}
+
+
+def appearance_hash(manifest: dict, family: str, path: str | None) -> str | None:
+    if path is None:
+        return None
+    record = manifest.get(f"{family}/{path}")
+    if not record or not record.get("sha256"):
+        raise DiffError(f"Missing appearance media from the dataset manifest: {family}/{path}")
+    return record["sha256"]
+
+
+def appearance_names(item: dict) -> dict:
+    names = item.get("names") or {}
+    return {f"name_{locale}": names[lang].get("name") if isinstance(names[lang], dict) else names[lang]
+            for lang, locale in (("zh-Hans", "zh"), ("en", "en"), ("ru", "ru")) if names.get(lang)}
+
+
+def attachment_snapshot(index: dict, effects: dict, manifest: dict) -> dict:
+    def media(path):
+        return appearance_hash(manifest, "attachments", f"effects/{path}" if path else None)
+
+    def sprite_refs(binding):
+        sprite = effects["sprites"].get(binding)
+        return [media(path) for path in sprite["atlases"]] if sprite else None
+
+    def scene_graph(root):
+        pending = [root.removeprefix("~res:/") + ".dvpl"]
+        records = {}
+        while pending:
+            key = pending.pop()
+            if key in records:
+                continue
+            scene = effects["scenes"].get(key)
+            if not scene:
+                raise DiffError(f"Missing attachment source scene: {key}")
+            refs = {}
+            for name, path in scene["references"].items():
+                target = path.removeprefix("source/") if path else None
+                if target in effects["scenes"]:
+                    pending.append(target)
+                    refs[name] = target
+                else:
+                    clip = effects["clips"].get(path)
+                    refs[name] = media(clip["file"] if clip else path)
+            records[key] = {
+                "scene": media(scene["sceneData"]),
+                "geometry": media(scene.get("geometry")),
+                "bindings": refs,
+                "sprites": {key: sprite_refs(key) for key in scene.get("particleSprites", {})},
+            }
+        return records
+
+    snapshots = {}
+    for item in index["items"]:
+        mounts, previews = {}, {}
+        for vehicle_id, placement in item["placements"].items():
+            # 同一槽位名可以挂在多个模块上（例如 turret_01/turret_02 各有一个
+            # SlotType1），挂载身份是（模块, 槽位）；导出器已保证同车同模块的
+            # 同名槽位不会重复，重复即导出错误而非合法布局。
+            slots = {}
+            for part in placement["parts"]:
+                mount = f"{part.get('anchor') or ''}/{part['slot']}"
+                if mount in slots:
+                    raise DiffError(f"Duplicate attachment mount: {item['key']}/{vehicle_id}/{mount}")
+                slots[mount] = {key: part.get(key) for key in ("slot", "item", "anchor", "matrix", "hangarOnly", "source")}
+                variants = {"base": part["file"], **{key: row["file"] for key, row in part.get("states", {}).items()}}
+                variants.update((f"variant-{i}", path) for i, path in enumerate(part.get("variants", [])))
+                for state, path in variants.items():
+                    previews[path] = appearance_hash(manifest, "attachments", path)
+            entry = {"parts": slots}
+            # 单侧 partial 是导出覆盖缺口，属于可见状态，不能只看 parts 是否相同。
+            if placement.get("partial"):
+                entry["partial"] = True
+            if placement.get("error"):
+                entry["error"] = placement["error"]
+            mounts[vehicle_id] = entry
+        snapshots[item["key"]] = {
+            "identity": appearance_names(item),
+            "rarity": item["group"],
+            "vehicles": sorted(item["tankIds"]),
+            "mounts": mounts,
+            "effects": {source: scene_graph(source) for source in effects["items"][item["key"]]},
+            "previews": previews,
+        }
+    if len(snapshots) != len(index["items"]):
+        raise DiffError("Duplicate attachment identifiers")
+    return snapshots
+
+
+CAMOUFLAGE_TILE = re.compile(r"^(?:texture|colorMap|normalMap|rmMap)(?:Gun|Turret|Mask)?$")
+
+
+def tile_references(node: Any, out: dict[str, None] | None = None) -> dict[str, None]:
+    """收集涂装外观里引用共享图案/贴图的字段，语义与涂装导出器一致。"""
+    out = {} if out is None else out
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if CAMOUFLAGE_TILE.match(key) and isinstance(value, str):
+                out[value] = None
+            tile_references(value, out)
+    elif isinstance(node, list):
+        for value in node:
+            tile_references(value, out)
+    return out
+
+
+def camouflage_snapshot(index: dict, catalog: dict, patterns: dict, manifest: dict) -> dict:
+    source = {item["key"]: item for item in catalog["items"]}
+    snapshots = {}
+    for item in index["items"]:
+        if item["kind"] == ["customization"]:
+            continue
+        key = item["key"]
+        appearance = source[key]["appearance"]
+        # 逻辑图案键经 patterns.json 绑定到实际文件；键不变而文件内容变化时，
+        # 只比字符串会漏掉，因此快照记录解析后的内容哈希。
+        tiles = {}
+        for reference in tile_references(appearance):
+            pattern = patterns.get(reference)
+            if not pattern:
+                raise DiffError(f"Missing camouflage pattern binding: {key}/{reference}")
+            tiles[reference] = appearance_hash(manifest, "camouflage", pattern.get("file"))
+        snapshots[key] = {
+            "identity": appearance_names(item),
+            "rarity": item["group"],
+            "vehicles": sorted(item.get("tankIds") or []),
+            "appearance": appearance,
+            "tiles": tiles,
+            "registration": source[key]["registration"],
+            "previews": {vehicle: appearance_hash(manifest, "camouflage", row["preview"].get("file"))
+                         for vehicle, row in item.get("presets", {}).items()},
+            "cover": appearance_hash(manifest, "camouflage", item.get("cover")),
+        }
+    if len(snapshots) != sum(item["kind"] != ["customization"] for item in index["items"]):
+        raise DiffError("Duplicate camouflage identifiers")
+    return snapshots
+
+
+def garage_snapshot(index: dict, manifest: dict) -> dict:
+    default = index.get("default")
+    snapshots = {item["id"]: {
+        "identity": appearance_names(item),
+        "default": item["id"] == default,
+        "layout": {"source": item["source"], "anchor": item["anchor"], "spawnPoints": item["spawnPoints"]},
+        "lighting": item["lighting"],
+        "missingTextures": item.get("missingTextures") or [],
+        "environment": appearance_hash(manifest, "garage", item["environmentFile"]),
+        "scene": appearance_hash(manifest, "garage", item["file"]),
+    } for item in index["scenes"]}
+    if len(snapshots) != len(index["scenes"]):
+        raise DiffError("Duplicate garage identifiers")
+    return snapshots
+
+
+def appearance_resource_tables(pack: pathlib.Path, manifest: dict) -> dict | None:
+    """涂装共享资源表：逻辑键 -> 内容哈希（图案图案/mip 源与车辆遮罩）。"""
+    if "camouflage/index.json" not in manifest:
+        return None
+    tables = {}
+    for name, path in (("patterns", "camouflage/patterns.json"), ("masks", "camouflage/masks.json")):
+        if path not in manifest:
+            raise DiffError(f"Missing camouflage resource table: {path}")
+        table = load_json(pack / path)
+        tables[name] = {key: appearance_hash(manifest, "camouflage", row.get("file"))
+                        for key, row in table.items()}
+    return tables
+
+
+def diff_resource_table(old: dict, new: dict) -> dict:
+    return {
+        "added": sorted(set(new) - set(old)),
+        "removed": sorted(set(old) - set(new)),
+        "changed": sorted(key for key in set(old) & set(new) if old[key] != new[key]),
+    }
+
+
+def appearance_catalog(pack: pathlib.Path, manifest: dict, name: str) -> dict | None:
+    path = f"{name}/index.json"
+    if path not in manifest:
+        return None
+    index = load_json(pack / path)
+    if index.get("schema") != 1:
+        raise DiffError(f"Unsupported appearance index: {path}")
+    if name == "garage":
+        return garage_snapshot(index, manifest)
+    if name == "attachments":
+        return attachment_snapshot(index, load_json(pack / name / "effects/index.json"), manifest)
+    return camouflage_snapshot(index, load_json(pack / name / "catalog.json"),
+                               load_json(pack / name / "patterns.json"), manifest)
+
+
+def diff_appearance(base: pathlib.Path, target: pathlib.Path,
+                    before: dict, after: dict) -> tuple[dict, dict, dict, dict]:
+    counts, details, availability, resources = {}, {}, {}, {}
+    for family, label in APPEARANCE_CATALOGS.items():
+        left = appearance_catalog(base, before, family)
+        right = appearance_catalog(target, after, family)
+        availability[label] = {"from": left is not None, "to": right is not None}
+        if left is None or right is None:
+            continue
+        summary = {status: [] for status in ("added", "removed", "changed")}
+        rows = []
+        for key in sorted(left.keys() | right.keys()):
+            old, new = left.get(key), right.get(key)
+            if old is not None and new is not None:
+                fields = [field for field in old if not same_value(old[field], new[field])]
+                if not fields:
+                    continue
+                status = "changed"
+            else:
+                fields = []
+                status = "added" if old is None else "removed"
+            summary[status].append(key)
+            identity = {"stem": key, **(new or old)["identity"]}
+            if fields:
+                for field in fields:
+                    row = {"id": key, "field": field, "status": status, "item": identity}
+                    if field == "vehicles":
+                        row.update(old=len(old[field]), new=len(new[field]))
+                    elif field in APPEARANCE_VALUE_FIELDS[label]:
+                        row.update(old=old[field], new=new[field])
+                    rows.append(row)
+            else:
+                rows.append({"id": key, "field": "", "status": status, "item": identity})
+        counts[label] = summary
+        if rows:
+            details[label] = rows
+        if family == "camouflage":
+            old_tables = appearance_resource_tables(base, before)
+            new_tables = appearance_resource_tables(target, after)
+            if old_tables is not None and new_tables is not None:
+                resources[label] = {name: diff_resource_table(old_tables[name], new_tables[name])
+                                    for name in old_tables}
+    return counts, details, availability, resources
+
+
 def item_catalogs(pack: pathlib.Path) -> dict:
     return {path.stem: load_json(path) for name in ITEM_CATALOGS
             if (path := pack / "research" / f"{name}.json").is_file()}
@@ -1890,7 +2137,13 @@ def compare_pair(base_dir: pathlib.Path, target_dir: pathlib.Path, *,
     items, item_changes = diff_items(old_items, new_items, research_vehicle_names(old_research, old_cache),
                                      research_vehicle_names(new_research, new_cache))
 
-    items_doc = {"schema": SCHEMA, "items": items, "techTree": tech_tree}
+    (appearance_items, appearance_changes, appearance_availability,
+     appearance_resources) = diff_appearance(base_dir, target_dir, old_manifest, new_manifest)
+    items.update(appearance_items)
+    item_changes.update(appearance_changes)
+    items_doc = {"schema": SCHEMA, "items": items, "techTree": tech_tree,
+                 "appearanceAvailability": appearance_availability,
+                 "appearanceResources": appearance_resources}
 
     counts = {
         "tanks": {
@@ -1963,6 +2216,8 @@ def compare_pair(base_dir: pathlib.Path, target_dir: pathlib.Path, *,
         },
         "counts": counts,
         "itemChanges": item_changes,
+        "appearanceAvailability": appearance_availability,
+        "appearanceResources": appearance_resources,
         "tanks": tanks,
         "maps": map_diff["maps"],
         "mapsPresentationOnly": map_diff["presentationOnly"],

@@ -15,7 +15,8 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent / "wotbtools"))
 
 from export_map_glb import DDS_FOURCC_TO_BCN  # noqa: E402
-from wotb_cube import FACE_N, FACE_U, FACE_V, cube_to_equirect, decode_dds_cube  # noqa: E402
+from wotb_cube import (FACE_N, FACE_U, FACE_V, apply_ibl_response, cube_to_equirect,  # noqa: E402
+                       decode_dds_cube)
 
 
 def _faces(paint: int) -> list[np.ndarray]:
@@ -43,6 +44,19 @@ def test_face_down_lands_on_bottom_row():
     a = np.asarray(cube_to_equirect(_faces(5), 64), np.float32)
     h = a.shape[0]
     assert a[-(h // 8):].mean() > 200 and a[:h // 8].mean() < 20
+
+
+def test_ibl_response_masks_ground_and_applies_gamma():
+    """`cubemap-mipmap-copy-fp.sl`: pow(linear, gamma) * saturate(N.z + ground*2)."""
+    from PIL import Image
+    src = Image.new("RGB", (8, 8), (128, 128, 128))
+    out = np.asarray(apply_ibl_response(src, 0.7, 0.5), np.float32)
+    # Row 0 is +Y: mask 1. Gamma 0.7 brightens the mid-grey in linear space.
+    assert out[:2].mean() > 140
+    # The bottom rows are below the horizon: groundFactor 0.5 cuts them to zero.
+    assert out[-1].max() < 30 and out[-2].max() > out[-1].max()
+    plain = np.asarray(apply_ibl_response(src, 1.0, 0.0), np.float32)
+    assert np.allclose(plain[0], 128, atol=2) and plain[-1].max() == 0
 
 
 def test_face_px_lands_on_equirect_seam():

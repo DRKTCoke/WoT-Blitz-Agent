@@ -217,7 +217,8 @@ Standard local test posture:
    `/v/<id>/...` 与 `release/versions.json`；目录布局按 `datasets/<id> -> ../releases/<release-id>`，
    用 `python tools/asset_release.py stamp/catalog` 生成元数据。前端在
    `?assets=http://127.0.0.1:8123` 下用 `?data=<id>` 或侧边栏 logo 下方的版本下拉切换（移动端在
-   「更多 → 显示设置」）。
+   「更多 → 显示设置」）。第 5 个参数是版本变更 diffs 根目录（默认 `release/diffs`），
+   `/diffs/...` 与数据集共用同一 origin；契约见 [docs/game-data-sources.md](docs/game-data-sources.md) §5.8。
 2. In the WotbTools checkout, `frontend/.env.local` must contain
    `VITE_ASSET_BASE_URL=http://127.0.0.1:8123` (gitignored; `?assets=` in a URL overrides it and
    persists to localStorage, so clear it with an empty `?assets=` when returning to the default).
@@ -307,6 +308,9 @@ python tools/materialize_destructible_variants.py --pack release/asset_pack \
                                                                   # registry enumerates pack index keys)
 python tools/export_2d_basemaps.py                                # pack map2d/ + index (after re-pack)
 python scripts/export_asset_pack.py --out release/asset_pack --refresh-manifest
+# 版本变更页数据：相邻主线 dataset 的语义 diff（本地 /diffs 通道；生产尚未发布）
+python tools/version_diff.py --lineage data/version_lineage.json \
+    --datasets-root release/datasets --out release/diffs --all --strict
 # publish a new Alibaba release if production users must see it (see §Asset-data changes above);
 # COS is legacy only — do not upload new content to the COS bucket root
 ```
@@ -316,3 +320,72 @@ overhead-baked grounds** — never serve a freshly exported pack without re-runn
 `deploy/agent/source.json` pin and WASM artifacts (`common/assets/wasm/`) are gitignored in
 WotbTools; the pin file itself is committed.
 
+## PR review rounds（2026-11-27 user directive）
+
+不要只处理一轮，也不要只处理用户点名的那一条 comment。
+
+- 每次 push 后、以及 CI 到达终态后，重新读取**全部**意见面：
+  `gh api repos/<owner>/<repo>/issues/<pr>/comments --paginate`（conversation）、
+  `gh api repos/<owner>/<repo>/pulls/<pr>/comments --paginate`（inline review）、
+  以及 GraphQL `reviewThreads(isResolved:false)`（未解决 thread）。
+- 任何晚于最后已处理游标的 comment/thread 都是新 finding，包括 bot（Codex）的 inline
+  finding。修复、补回归、push、回复，然后重新补扫；inline thread 在同 thread 回复并
+  resolve，conversation comment 用新 comment 汇总本轮 HEAD 与验证。
+- 只有一次完整补扫在所有意见面都没有未处理项，本轮才算收尾；CI 全绿或已回复一条 comment
+  不算完成。收尾时报告最终 HEAD 与 CI 状态；除非用户明确要求，否则不合并 PR。
+
+
+## 并发/失效守卫与浏览器门禁（2026-11-30 教训）
+
+WotbTools 站点反馈 PR #1139 连续十轮 review 中反复犯的两类错误，后续必须避免：
+
+### 1. 每个"丢弃旧结果"的守卫必须同时有正向回填测试
+
+只写"旧值不覆盖新值"的回归不够——如果守卫条件写错，它会连**正常的新结果也一起丢弃**，
+而所有负向测试仍然通过。典型事故：
+- `detailVersions.get(id) ?? 0` 捕获后，返回时用 `detailVersions.get(id) !== captured`
+  比较；未初始化过的条目是 `undefined !== 0`，永久丢弃所有正常回填。两侧默认值必须
+  统一（`(x.get(k) ?? 0)`）。
+- 修复发生在 `reconcileRow`，但回归只覆盖了 PATCH/列表刷新后的"旧值不覆盖"，没有
+  "不 PATCH、不刷新时回查返回 unread 0 → 角标必须消失"的正向用例，导致 bug 直接进 CI。
+  规则：新增/修改任何代次、失效、守卫逻辑时，同时补**正向生效**与**负向不覆盖**两条测试。
+
+### 2. 不要用客户端请求发起顺序推断服务端快照新旧
+
+`try { await markRead(); await refetch() }` 这类写法里，推送前发起的请求可能在推送后
+才拿到快照；用"发起时的 epoch/版本"比较无法区分"旧快照晚到"与"新快照早发起"。
+保留写操作（PATCH/读标记）结果应走**写成功后发起权威读**（抽屉开着读详情、关闭时只回填
+列表行），或使用服务端版本号；不要用客户端时间/发起顺序覆盖服务端响应。
+
+### 3. 改全局轮询/监听必须跑或核对受影响浏览器门禁
+
+把 `useSiteFeedbackUnread` 的 watch 从 `authenticated` 扩到 `connectivity` 后，reconnect
+立即轮询 `/api/users/site-feedback/unread-count`，触犯
+`frontend/scripts/browser-workspace-lifecycle.mjs` 的 `offline-local-workspace-matrix`
+（重连矩阵期间任何 business HTTP 都判失败）——本地只跑单测完全发现不了。
+规则：改动任何全局监听（auth/connectivity/visibility）、轮询或生命周期时，必须：
+
+- 先 `grep` 前端浏览器门禁脚本（`frontend/scripts/browser-*.mjs`）里与该信号相关的断言；
+- 只跟随真正需要的边沿（本例：初次 `settled` false→true，而不是每次 connectivity 变化）；
+- 在 PR 说明里指出受影响的 gate，或本地/CI 明确跑过对应分片。
+
+## 判定 CI 状态：后台 watch 的退出码与"全绿"的证据标准（2026-11-30 教训）
+
+**事故**：后台启动 `gh run watch <id> --exit-status --compact; echo "WATCH_EXIT=$?"`。
+shell 的最后一条命令是 `echo`，**后台任务的退出码恒为 0**，完成通知因此显示 "exit code 0"；
+我没有读输出文件里的 `WATCH_EXIT` 行、也没有跑 `gh pr checks`，就直接宣告 "CI 全绿"。
+实际该 run（46374392667）`conclusion=failure`：`Playback/Workspace interaction (2/3)` 失败，
+`CI / Required Gate` 连带失败。
+
+**规则**：
+
+1. 后台 watch 必须让 **gh 的退出码成为进程退出码**：命令只写
+   `gh run watch <id> --exit-status --compact`（可在其后用
+   `ec=$?; echo "WATCH_EXIT=$ec"; exit $ec` —— 必须 `exit $ec`，不能只 `echo`）。
+   绝不能用 `; echo "WATCH_EXIT=$?"` 结尾。
+2. **宣告 "CI 全绿" 的唯一证据**：`gh pr checks <pr>` 输出中 **0 个 fail**，且对应 head 的
+   run `conclusion=success`（`gh run view <id> --json conclusion`）。后台任务通知的
+   "exit code 0"、单行 tail、`--compact` 摘要都不构成证据。
+3. 每次 push 后先取该 head 的 run id 并用上面的方式挂 watch；收到完成通知后第一步是
+   **读输出文件**（`WATCH_EXIT` 行）并用 `gh pr checks` / `gh run view` 双向确认，
+   再向用户报告状态。

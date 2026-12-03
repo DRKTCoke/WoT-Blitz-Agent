@@ -1,5 +1,29 @@
 # 数据面清单：运行所需数据总账（来源 · 可替代性 · 完成度）
 
+本地 `20261203-attachment-effects-expanded-r9` 重导全部 56 套挂件、75 个源场景及 159 个 GLB，对应 9,579 个可加载配对。101 个状态仍有 28 个标为部分覆盖。挂件目录 1,136 件 / 468,272,908 字节，`attachments/inventory.json` SHA-256 `ffdf675218d86a1534e76c381713aeac40ca191ec8fc2a327236741693395ccb`。全包 17,715 件 / 15,372,985,039 字节，2026-12-03T10:07:29Z 生成，内容摘要 `sha256:03f357a8cf0efe38657032e52ccd183fd608ba0fb8de35b952f276547990c345`，manifest SHA-256 `82c9b2ef5c8fabdbf6ac507253f95f67f84b018143b0d4c393b5fb9f9c9047bd`。挂件经本地 HTTP 逐文件回读校验通过。与 r7 对比，只有百变魔术箱的九个状态 GLB 和挂件 inventory 的文件哈希发生变化。 [百变魔术箱](game-data-sources.md#百变魔术箱) · [魂引者条带](game-data-sources.md#魂引者条带)
+
+本地 `20261203-attachment-effects-expanded-r7` 重导 56 套挂件和 75 个源场景。159 个 GLB 对应 9,579 个可加载配对，101 个可选状态中有 28 个标为部分覆盖。挂件目录 1,136 件 / 468,244,172 字节，`attachments/inventory.json` SHA-256 `a18f762850b53d932b434e1b4a815679b7444ceaa83724ac88c4391487f208c3`。全包 17,715 件 / 15,372,956,303 字节，2026-12-03T09:48:23Z 生成，内容摘要 `sha256:264e80ba949c0ce1be40b33c6a96e487626207bddc797b9fa5b72b8fe50c9003`，manifest SHA-256 `f2c7202fd5836ccb72b1f3ae5f5a14c8f5dff31de99d986a0ed5eee4c413f767`。本地 HTTP 逐文件回读的挂件哈希全部匹配，挂件以外的 16,579 件与 r5 保持字节一致。 [魂引者条带](game-data-sources.md#魂引者条带)
+
+本地 `20261203-attachment-effects-expanded-r5` 重导 56 套挂件和 75 个源场景。159 个 GLB 对应 9,579 个可加载逐车配对，101 个可选状态中有 32 个标为部分覆盖。挂件目录 1,136 件 / 467,472,796 字节，`attachments/inventory.json` SHA-256 `4cc51f21c6c5ce33decd8cee0d03d834c1339ecb4da234c9ba0e597d354532df`。全包 17,715 件 / 15,372,184,927 字节，2026-12-03T09:13:30Z 生成，内容摘要 `sha256:dfa29dc269e63f8408949b19d0c5e0974d97d0dc1406d247efd9925d3beba4b6`，manifest SHA-256 `51a85e1965bd77f000939a37f23acd9d55ecbef3de37a00456c679a31db38e73`。本地 HTTP 逐文件回读的挂件哈希全部匹配，挂件以外的 16,579 件与 r2 保持字节一致。 [挂件运行时扩展](game-data-sources.md#挂件运行时扩展)
+
+本地 `20261203-attachment-effects-expanded-r2` 重导 56 套挂件和 75 个源场景。159 个 GLB 对应 9,579 个可加载逐车配对。挂件目录 1,136 件 / 465,554,208 字节，`attachments/inventory.json` SHA-256 `df36f908ff0728a914c7ea03b120f9c7ad55262812587fa856558d5e462001e2`。全包 17,715 件 / 15,370,266,339 字节，2026-12-03T08:48:16Z 生成，内容摘要 `sha256:2c15889d462201cbfb9d01d22aced05caff2f74624594621cdef61fd518fbb79`，manifest SHA-256 `cef3d789fcb9da789c19bc321f7f47988fd34fd9ad8613877b7841f9f86e4fbd`。 [挂件运行时扩展](game-data-sources.md#挂件运行时扩展)
+
+本地 `20261203-attachment-emo-ghost` 更换表情符号灯与魂引者的 14 个 GLB、挂件索引及 inventory。保留 56 套挂件、145 个 GLB 和 9,579 个可加载逐车配对。挂件目录 1,122 件 / 436,015,088 字节，`attachments/inventory.json` SHA-256 `4c9a789d80a9197959dd23745781cc903094e4dddf9f72c903b0c9b8c71dc621`。全包 17,701 件 / 15,340,727,219 字节，2026-12-03T06:57:43Z 生成，内容摘要 `sha256:d58663755519245fb28c521bac2b584544ae1257c74ac1b4de30964bca626e85`，manifest SHA-256 `8d9e311f450e0530e93364fe849093366f546607014c3044bfbe1a53207e362b`。 [源场景和覆盖缺口](game-data-sources.md#表情符号灯与魂引者)
+
+本地 `20261203-attachment-events` 包含 56 套挂件、145 个 GLB、9,579 个可加载逐车配对。挂件目录 1,122 件 / 438,095,536 字节，`attachments/inventory.json` SHA-256 `5b158e7df7cfc4289ff1ff50bded9b4f275a2140c9430e6364bec24f171dcbcb`。全包 17,701 件 / 15,342,807,667 字节，2026-12-03T06:35:01Z 生成，内容摘要 `sha256:b2964027b40c763f9215f383fd0899b787cc8c06023792543d51a6f2dbfb114c`，manifest SHA-256 `77ced602eb9950a9889fcc3db9d6d77f75bd90ac6c71eb770e439e6904ca82b1`。 [挂件事件与运动网格](game-data-sources.md#挂件事件与运动网格)
+
+本地 `20261203-attachment-fx-recheck` 更换四个已有 GLB，新增魂引者独立提灯和评级指示器的无联赛 GLB。全部 56 套共 82 个 GLB、9,579 个可加载逐车配对，新增 310 个评级指示器配对。挂件目录 1,059 件 / 256,741,686 字节，`attachments/inventory.json` SHA-256 `4debc03e69005847f467015c01ee3ae13be2cf6ff69f25e2bcf91612cfe0b963`。全包 17,638 件 / 15,161,453,817 字节，内容摘要 `sha256:79aa29a7c9426de637af00e023a3d7d34ae74f616c6e74e261b375fdc72ba86e`，manifest SHA-256 `701fae8d66a32afd68ac453bbdc0858236dbc615e7bce79b0a980202b66fd0f1`。 [挂件覆盖与缺口](game-data-sources.md#其余挂件粒子覆盖)
+
+本地后继 `20261203-tesla-quad-particles` 只更新车库、战斗待机、普通击毁、弹药架击毁、撞毁五个特斯拉炮 GLB 及挂件清单。GLB 二进制区逐字节相同，`ambientSprites` 和 `ambientMeshParticles` 各写入源发射器排序位置。挂件目录 1,057 件 / 251,126,321 字节，`attachments/inventory.json` SHA-256 `6cd7442ca38b9e1a29a2eae57c37fb733bf6bf26d4e07c6092c000db25faae4d`。全包 17,636 件 / 15,155,838,452 字节，内容摘要 `sha256:f01ef56318ceee07add929ceaf40188ac3e34eb2b9573658749a813931e08e09`，manifest SHA-256 `c7d555fa90250d38b944f6ea0d240ce78d9fa4c5179b2a946e2b9c292ec3c0f2`。 [原生精灵顶点与排序](game-data-sources.md#特斯拉炮固定精灵方向)
+
+本地后继 `20261203-tesla-mesh-particles` 只更换战斗待机、普通击毁、弹药架击毁及撞毁四个特斯拉炮 GLB 和挂件 inventory。四个 GLB 各增加 20 层，引用四份共享 SCG 网格。挂件目录 1,057 件 / 251,073,589 字节，`attachments/inventory.json` SHA-256 `2179e8292456392c92c1441bcb80c4b6be474bbcf838e0401b609a1e0a949739`。全包 17,636 件 / 15,155,785,720 字节，内容摘要 `sha256:9db2c6ce42cb2ace358775e69337c15bb88dd36eeebb03eec717ac86cec3b3c9`，manifest SHA-256 `7d94eb8a6fe6f99b7cadc26340756cc64f91c6a13a9871a9c3ec5e416c6ca576`。 [网格契约](game-data-sources.md#特斯拉炮网格粒子)
+
+本地后继 `20261203-tesla-joint-particles` 在战斗待机、普通击毁、弹药架击毁及撞毁四个特斯拉炮 GLB 内各将 24 个精灵平面移到原生骨骼，携带局部粒子字段。GLB 二进制区逐字节保留。挂件目录仍为 1,057 件，共 250,926,293 字节，`attachments/inventory.json` SHA-256 `c633464f4d34155c61e517a6199537f17ec8a3d6cab821c7183bfcbdc5d5d96e`。全包 17,636 件 / 15,155,638,424 字节，内容摘要 `sha256:505e1bae7f404a280d56b575e5222605185a07b5d7ae4beeaa194ada4beba6b2`，manifest SHA-256 `a0a423fbb124c956a1eb78dd231536d17fd003ecf9369724f3b48f829fb0ff13`。 [挂点契约](game-data-sources.md#挂件粒子骨骼挂点)
+
+本地后继 `20261203-attachment-native-composite` 只更新特斯拉炮车库、战斗待机和三个击毁敌车状态的 GLB 及挂件 inventory。五个 GLB 只新增融合区间，原始二进制区不变。挂件目录仍有 1,057 件，共 250,924,233 字节，`attachments/inventory.json` SHA-256 `8e57dee788057009bf0493b086e7ae78e21f3561b626645517ee49f4303f2163`。全包 17,636 件 / 15,155,636,364 字节，内容摘要 `sha256:79437509c62d7fb7ec68a4c7648b7b7fd5bdfe2c92e827c896f8915721f977ec`，manifest SHA-256 `f0ee7396796ef5fdb4e28c2232613b437d02a23eee355901afd11c60735d3319`。 [合成契约](game-data-sources.md#挂件粒子合成)
+
+11.22.0 本地挂件软粒子候选 `20261203-attachment-soft-depth` 仍有 56 套、80 个 GLB、9,269 个可预览逐车配对。挂件目录 1,057 件 / 250,922,025 字节，`attachments/inventory.json` SHA-256 `079d0e0a615545d41d0d9244f77d94d654d16e90b153f9d46ffb49d8411d2458`。全包 17,636 件 / 15,155,634,156 字节，内容摘要 `sha256:32ce57e04d89418748c84ac610d23d5cb6f48397d2800600c8136a77f05065f7`，manifest SHA-256 `537e6c65011fab624866ccc60a44b1aea4f5f1e3d25f8eabd8500795c8bb7955`。 [挂件数据契约](game-data-sources.md#挂件软粒子)
+
 > 逐项回答运行期每份数据的**目前来源**、**是否存在可替代来源**、**替代完成度**；
 > 另附分发渠道、包内布局、跨领域接线护栏与本地提取工具索引。
 >
@@ -10,6 +34,26 @@
 > BlitzKit"（逐字段来源映射、spaced 规则、DVPL 契约、资产 origin 发布流程与陷阱——
 > Alibaba 为主、COS 为 legacy）；本文讲"谁在用、谁维护、怎么分发"。两份文档共享同一套
 > 来源口径，改动其一时须同步另一份。
+
+坦克涂装资产由 `tools/export_tank_camouflage.py --all` 生成。11.22 本地目录含 1,136 项注册、1,699 张投影图案（源 DDS 1,586 张 256²、113 张 512²，无更高精度共享变体）、1,402 张遮罩 PNG、742 份车辆绑定与 **441 个静态 GLB（441/441 预设）**。全量 17,669 个导出文件共 23,966,844,196 字节；运行时包 5,634 件 / 9,763,492,560 字节。打包器校验客户端版本和逐文件 SHA-256，并接入 `camouflage/`。[字段、覆盖范围与发布](tank-camouflage-client-re.md#1122-全量导出)
+
+本地图卡测试集 `11.22.0-camo-card-preview` 增加 62 张 RGB 预览，共 6,901,138 字节。`camouflage/` 现为 5,696 件 / 9,762,432,481 字节（含 `patterns.json` 与 `inventory.json`），原图继续提供给 3D 涂装。[图卡语义](tank-camouflage-client-re.md#图卡预览)
+
+本地 `11.22.0-cosmetic-motion` 将 75 个挂件 GLB 和 441 个传奇涂装 GLB 接入动效。挂件含 27 个动画模型、6 层发射粒子与 41 层固定精灵粒子，9,269 个逐车配对可加载，310 个配对缺少可播放部件。传奇涂装含 127 个带动效的预设，其中 102 个使用骨骼动画，20 个使用材质动效，22 个使用粒子，共导出 3 层发射粒子与 324 层固定精灵粒子。各类可在同一预设共存。动画投影图案另外保留了 280 张源 DDS 的 2,280 张低级别 mipmap PNG，共 13,796,355 字节。全量涂装导出为 20,011 件 / 24,176,361,366 字节，涂装运行时包为 7,976 件 / 9,973,009,754 字节，挂件导出为 1,052 件 / 242,176,396 字节。测试数据集为 17,631 件 / 15,146,888,527 字节，release `20261202-cosmetic-motion-particles`，content digest `sha256:65318e98…`，manifest SHA-256 `45d64a9b…`，通过完整文件校验。 [传奇涂装与挂件播放](game-data-sources.md#全量挂件效果资源) · [图案 mipmap](tank-camouflage-client-re.md#动态投影图案的原始-mipmap)
+
+本地 `11.22.0-native-bind` 重导 1,052 件 / 242,176,396 字节挂件，含 75 个 GLB 和 9,269 个可加载逐车配对。「魂引者」主体和提灯的绑定姿态与 DVAF 首帧均按原始逆绑定验证；所有加权批次（主体 3 个 + 提灯 1 个）均按顶点权重和归一做蒙皮，不再出现部分网格静止。测试数据集为 17,631 件 / 15,146,888,527 字节，release `20261202-native-bind-particles-fix`，content digest `sha256:65318e98…`，manifest SHA-256 `af39e6fc…`，通过完整文件校验。[挂件蒙皮](game-data-sources.md#挂件蒙皮矩阵)
+
+本地 `11.22.0-preview-actions-v2` 的挂件为 1,052 件 / 241,952,774 字节，含 75 个 GLB 和 9,269 个可加载逐车配对。数据集共 17,631 件 / 15,146,664,905 字节，release `20261202-preview-actions-v2`，content digest `sha256:c9c5a799…`，manifest SHA-256 `d2cee2fd…`，已通过完整文件校验。 [挂件预览](game-data-sources.md#挂件动画与车库粒子预览)
+
+本地 `11.22.0-tesla-native-orientation` 包含 80 个挂件 GLB 和 9,269 个可加载逐车配对。`attachments/` 共 1,057 件 / 250,917,857 字节，测试包共 17,636 件 / 15,155,629,988 字节。release `20261202-tesla-native-orientation`，content digest `sha256:72c2ca1008d4919da16db2e0999285f5333001f86cd2ec2e631e0e1e1e8d82e2`，manifest SHA-256 `20e6c0323922b18d6f144742d0097a55c78c4645fe6bf1d74c497762ef8d617b`，通过完整文件校验。特斯拉炮车库含 13 个固定精灵平面，战斗待机及三种击毁敌车状态各含 159 个（105 个随视角衰减），自身被击毁后停止粒子。源距离 LOD 决定哪些平面出现。 [挂件状态与阴影](game-data-sources.md#特斯拉炮状态预览与车体阴影)
+
+本地 `11.22.0-cosmetic-blend` 包含 80 个挂件 GLB、9,269 个可加载逐车配对、255 层固定精灵和 23 层发射粒子。`attachments/` 共 1,057 件 / 250,534,389 字节，测试包共 17,636 件 / 15,155,246,520 字节。release `20261202-cosmetic-blend`，content digest `sha256:dd20b469a8bb5ac39f284daa653ab0838e0c170d8efe458b224e64bb99ffa08a`，manifest SHA-256 `a7c438c2a4486987a39f20e5be34834566fbb5c242b55d2180c5f3976f3e8adc`，完整文件校验通过。[混合与反射契约](game-data-sources.md#挂件混合与涂装反射)
+
+「节日魔法」`set_dreams_ny24` 的 440 个已登记逐车配对现有三个 state GLB（Star/SnowFlake/Tree），每个含挂件主体、两层加色光效网格、7 轨 DVAF 动画（11 s，loopStart 3 s）与 `wotbTextureScroll`/`angleBlend` 材质参数；`attachments/index.json` 为同一挂载点写 `variants`，查看器随机选一个形态并按 GLB 动画/加色 halo 播放。旧静态导出（56 三角形光效网格、无主体）已被替换。[挂件动效](game-data-sources.md#56c-场景常驻粒子--挂件动效--涂装相位数据2026-11-30)
+
+全量效果导出 `release/attachments-11220-effects` 共 1,050 件 / 214,488,726 字节，`effects/` 为 975 件 / 137,543,185 字节。覆盖 56 套挂件、75 个场景、80 个动画、151 个粒子组件、125 个精灵资源与 94 张图集（734 帧）。`index.json` 的 SHA-256 为 `6f51ba190d34bf2ec68d646964bd6e0b20bfbd776bb1fff7f7c90ea0672433bc`，`inventory.json` 为 `595db06c4453553070fa34a6a91a38deb2d7bb17b096fec5e7b9127875851688`，`effects/index.json` 为 `be8cd7c12638cdc983702bcb36bcdac94beb4e14effb2bf714f3ec68045cd9f3`。此批为本地导出；含 state 变体的 75 个 GLB 与 effects 资源已并入本地 `11.22.0` 测试数据集。[挂件效果资产契约](game-data-sources.md#全量挂件效果资源)
+
+11.22 装甲查看器资产包括 `camouflage/` 运行时版 5,634 件 / 9,763,492,560 字节、`attachments/` 1,052 件 / 242,176,396 字节（2026-12-02 节日魔法 state GLB + effects + 粒子层接入：`index.json` `sha256:5f61d2ef…`、`inventory.json` `sha256:60fdc703…`），以及 `garage/` 17 件 / 404,025,275 字节（2026-12-01 IBL 响应重导：5 张独立 `environment.webp` 共 1,820,648 字节，`index.json` `sha256:0c0e988a…`、`inventory.json` `sha256:a741342f…`；已 stamp 的 `11.22.0-full` 仍为 12 件 / 402,104,547 字节，新车库暂只进入本地测试数据集 `release/test-data/datasets/11.22.0`）。挂件索引含 56 套和 9,012 个可预览的逐车配对（75 GLB；`set_defender` 恢复，`set_ghost` / `set_rating_power_holo` 的发射粒子/固定精灵由 `ambientParticles`/`ambientSprites` 渲染，mesh/superEmitter/条带层仍保留 567 条诊断；`set_dreams_ny24` 为 state-0/1/2 三变体），GLB 材质 `extras` 携带 `wotbTextureScroll`（UV0 滚动 / 加色光晕参数，见 [game-data-sources.md](game-data-sources.md) §5.6c）。涂装和挂件索引使用客户端库存顺序，补齐简中、英文及俄文名称。查看器展台复用默认车库的方向光与 IBL（几何暂不显示），5 座车库的 GLB、光照、环境全景与预览仍随包提供。另有 `glb/<tank_id>/phase.json` 742 份 / 985,483 字节（涂装脉冲相位；742 辆全部通过，19217 / 20497 以当前导出器重导模型后相位均为恒等行）。本地 `11.22.0` 测试数据集（release `20261202-particle-fix`）共 15,351 件 / 14,936,311,254 字节，content digest `sha256:21fa8b1e…`、manifest SHA-256 `609cfaac…`，`verify --full` PASS，**不可发布**；`11.22.0-full` 候选（release `11.22.0-20261201-viewer10-full`）14,307 件 / 14,770.0 MB、digest `sha256:84d89b57…` 仍保留；`11.22.0-attach` 与已发布的 `11.22.0-20261130-viewer10-camo-all` 保持原样；旧 viewer10 涂装目录 `release/camouflage-viewer10-11220-old` 保留回滚。[名称与顺序](tank-camouflage-client-re.md#库存页名称与顺序) · [车库资源](tank-garage-client-re.md)
 
 ## 一、运行期核心数据（11 项）
 
@@ -79,6 +123,9 @@
 | `data/armor_states.json`（**6 辆**动态装甲车的状态声明，12 态） | 客户端 item_defs `vehicles/*/<stem>.xml` 的 `<extras><armorsStatesController>`（`tools/extract_armor_states.py` 直出） | 不适用（客户端独有概念，BlitzKit 无对应） | ✅ 已接线（解析器按它门控状态语义；消费方查"弹着时刻激活板集"同源） | 每态 `armors` = 激活的 `<part>.<armor_N>` 集合；初态 = `<default/>` 标记的 state；状态流载体 = **propID 16 `armorsStates`**（`[u8 n][n×4B]`，bit16=激活态；[总集 §2.5](回放与射击逆向总集.md)） |
 | 包内 `data/tanks.pb` / `data/models.pb` | **本机客户端解包编码**：`extract_vehicles` + `emit_vehicle_pb`（+补充表） | 可选：从包内移除（改由消费方自行派生） | ✅ 已接线 | 移除会改变包结构——消费方若直读 pb 需同步 |
 | 运行期 web 端点（`/api/tanks` 花名册、`/api/tank_filter`、`tank_detail.is_collector`、`/api/shells`、`models_status`） | 运行期**直读 pb**（花名册 / 名 / tier / nation / type / collector / 弹种 / models.pb id 表） | 改读 tank_cache / 本地数据 | 🟢 代码改动小 | 仅本机 web GUI 用（前端已冻结，不进分发） |
+| 坦克悬挂数据（包 `suspension/<id>.json`） | 客户端逐车 yaml `suspension:` 块（`tools/export_tank_suspension.py`；11.22 起兼容 `physicalWheels` 新载体） | 不适用 | ✅ 已接线（前端求解器消费：逐轮贴地 + 履带形变 + 自转/花纹滚动） | **732 文件 / 2.2 MB**（742 辆中 10 辆无悬挂块/禁用 → 不产文件）；字段 = 逐轮 `{flag,a,b}` + 履带静止折线 + 弯曲/铺放系数 + `chassis.textureScale`；逐轮半径/挂点由前端从模型 GLB 现算；`physicalWheels` 映射 `flag=movable / a=up / b=down`（outside/trackIndex/trackOffset 非零 fail-closed）；剩余未定项（T4）见 [tank-suspension-client-re.md](tank-suspension-client-re.md) |
+| 履带印数据（包 `tread/`） | 客户端逐车 yaml `treadParameters` + 13 张 `*tread*.dds` 贴图（`tools/export_tank_tread.py`） | 不适用 | ✅ 已接线（WotbTools `scene/treadMarks.js` 几何贴花） | **743 json（318 authored + 425 国别主贴图回落）** + 13 贴图 + `textures.json` alpha 归一化表 / 156 KB + 983 KB |
+| `data/research/`（研发/配置数据面；包内 `research/**` **29 件 ≈2.8 MB**，图标 103 张留 WotbTools） | **本机客户端解包**：`tools/export_research_loadout.py`（`meta.json` 记 `11.22.0.1379_7407169 release/11.22.0` + 逐文件 sha256） | 不适用（客户端独有；BlitzKit 只作公式/展示参照，不作数据源） | ✅ 数据 100%：**742 辆 / 9 国别模块（11.22 全量重导**；预览增量留在 `data/research_t11_preview/`，不并入现役包；含 `hasTurret`（客户端 `<hull><fakeTurrets>` 标记）、gun `rotationSpeed`、gun/chassis `dispersionFactors`、chassis `hysteresisHealth`/`healthRegenPerSec`/`hullPosition`/`maxLoad`（kg）、车辆级 chassis/hull 碰撞盒 + 逐炮塔盒 + `turretOrigin`/`initialTurretRotation`；技能效果取 `XML/item_defs/tankmen/avatar.xml`，弹种图标取 `Gfx/Shared/tank-supply/ammunition`；物品名缺基础 Strings 时用运行时本地化覆盖层（zh-Hans）+ 5 条 en 补充名）、24 设备 + 9 预设、64 消耗品（common 13）/ 85 补给（common 34）、20 项乘员技能（客户端 avatar.xml 的 per-level 效果 + class 归属）、9 张弹种图标、20 张技能图标、params `format` 70 键、en + zh-Hans 46 条文案、5 张模块图集（客户端 11.22 引擎 `localId`/`stem` 重命名与内联 `<clip>` 已随全量重导进包） | **全部非图标数据随资产包 `research/**` 发布**（全局目录/物品/技能/params/strings/camouflage/meta + 逐车 `modules/{nation}.json`；WotbTools assetProvider 加载；新坦克/物品数值只需更新资产包，不需前端发版）；全局图标集留在 WotbTools `common/research/icons/`；不改 WASM pin。科技树坐标 + 整车研发边随 `--with-research-graph` 落盘为 `tech_tree/{nation}.json`（9 文件：304 节点、0 pending、310 条整车边；列≠tier，tier 读 list.xml；随资产包 `research/tech_tree/**` 发布，WotbTools `agent-techtree` 消费）；ru 文案回退 en。口径与消费契约见 [wotbtools-research-loadout-plan.md](wotbtools-research-loadout-plan.md) |
 | 坦克悬挂数据（包 `suspension/<id>.json`） | 客户端逐车 yaml `suspension:` 块（`tools/export_tank_suspension.py`） | 不适用 | ✅ 已接线（前端求解器消费：逐轮贴地 + 履带形变 + 自转/花纹滚动） | 728 文件 / 2271 KB；字段 = 逐轮 `{flag,a,b}` + 履带静止折线 + 弯曲/铺放系数 + `chassis.textureScale`；逐轮半径/挂点由前端从模型 GLB 现算；剩余未定项（T4）见 [tank-suspension-client-re.md](tank-suspension-client-re.md) |
 | 履带印数据（包 `tread/`） | 客户端逐车 yaml `treadParameters` + 13 张 `*tread*.dds` 贴图（`tools/export_tank_tread.py`） | 不适用 | ✅ 已接线（WotbTools `scene/treadMarks.js` 几何贴花） | 738 json（314 authored + 424 国别主贴图回落）+ 13 贴图 + `textures.json` alpha 归一化表 / 156 KB + 983 KB |
 | `data/research/`（研发/配置数据面，132 文件 ≈3.80 MB） | **本机客户端解包**：`tools/export_research_loadout.py`（`meta.json` 记 `11.21.0.1235_7376187 release/11.21.0` + 逐文件 sha256） | 不适用（客户端独有；BlitzKit 只作公式/展示参照，不作数据源） | ✅ 数据 100%：738 辆 / 9 国别模块（纯 11.21；预览增量留在 `data/research_t11_preview/`，不并入现役包；含 `hasTurret`（客户端 `<hull><fakeTurrets>` 标记）、gun `rotationSpeed`、gun/chassis `dispersionFactors`、chassis `hysteresisHealth`/`healthRegenPerSec`/`hullPosition`/`maxLoad`（kg）、车辆级 chassis/hull 碰撞盒 + 逐炮塔盒 + `turretOrigin`/`initialTurretRotation`；技能效果取 `XML/item_defs/tankmen/avatar.xml`，弹种图标取 `Gfx/Shared/tank-supply/ammunition`；物品名缺基础 Strings 时用运行时本地化覆盖层（zh-Hans）+ 5 条 en 补充名）、24 设备 + 9 预设、64 消耗品（common 13）/ 85 补给（common 34）、20 项乘员技能（客户端 avatar.xml 的 per-level 效果 + class 归属）、9 张弹种图标、20 张技能图标、params `format` 70 键、en + zh-Hans 46 条文案、5 张模块图集 | **全部非图标数据随资产包 `research/**` 发布**（全局目录/物品/技能/params/strings/camouflage/meta + 逐车 `modules/{nation}.json`；WotbTools assetProvider 加载；新坦克/物品数值只需更新资产包，不需前端发版）；全局图标集留在 WotbTools `common/research/icons/`；不改 WASM pin。科技树坐标 + 整车研发边随 `--with-research-graph` 落盘为 `tech_tree/{nation}.json`（9 文件：304 节点、0 pending、310 条整车边；列≠tier，tier 读 list.xml；随资产包 `research/tech_tree/**` 发布，WotbTools `agent-techtree` 消费）；ru 文案回退 en。口径与消费契约见 [wotbtools-research-loadout-plan.md](wotbtools-research-loadout-plan.md) |
@@ -86,6 +133,7 @@
 | 数据版本差异计划 / pack 复用 | `tools/plan_data_version.py` v2（全量源清单：目录 sha256、ZIP CRC32+size；plane 分类；tank_id/map space 解析；`wholeTable`/pins；`--strict` fail-closed）+ `tools/apply_data_version.py`（`pack_incremental` 硬链接克隆/同哈希复用/断链覆盖/孤儿删除；`data_version_handlers` 注册表：research、vehicle-assets 逐车 GLB/悬挂/履带/图标、core 整表重算只覆盖变化字节、maps 按 space 重导 + 2D/变体整表） | `change_plan.json` / `<out>.apply.json`；`data_version.json` 追加 `base_game_version`/`new_game_version`/`source_plan_sha256`/`changed_planes`/`coverage`/`scope`/`inputs` | ✅ 差异驱动；车辆资产逐项、core 整表但只覆盖变化字节、地图 2D/变体整表（用户选定） |
 | 解包底座（DVPL/DAVA 容器、DLC `packs/` 覆盖层） | 本机自产代码（Rust `dvpl.rs` + Python `tools/wotbtools/`，fail-closed 两端对齐） | 不适用 | ✅ 100/100 | 本地链硬前提：需本机装客户端（`Data/` + `packs/`），游戏版本更新后整链重跑 |
 | 11.22 tier XI 预览包（`release/asset_pack_t11r3_r2/`，**独立预览 release**） | 公开 CDN 超测 ZIP `WotBlitz_11.4.0.138_t11r3.zip`（`11.22_supertest_tier11_6`）的 9 辆 XI 车 + 现役 11.21 包（前代源 `..._130_t11p2.zip` / `..._119_t11b.zip` 保留记录） | 不适用 | ✅ 已上线（当前 `t11r3-20261125-ui3`，dataset **`11.4.0.138-r5`**（超测规范 id；`11.4.0.130`/`11.4.0.138` 为指向同一 release 的退役别名），显式通道；2026-11-25 补 WotbTools 实际消费的 34 条 `ui/**`——预览 ZIP 实测与 11.21 字节 34/34 一致、对象 added 0/reused 34；r2 相对 r1 仅 2 个文件——逐弹 `penetration_top`/`damage_top`（点满强化树口径）；r1 为首发全量重建） | **747 辆（738+9）**：既有 5 辆（BZ-79 15153 / Object 432U 27905 / KR-1 28161 / Black Rock 30241 / XM69 Hacker 30497）+ t11r3 新实装 4 辆（`J77_Ho_Ri_4` 10593、`F135_AS_XX_40_t` 23361、`G187_Taschenratte` 30737、`G189_Hirschkafer` 30993）；manifest **6244 件 / 4535.2 MB**（r7-ballistics + 34 ui 现值）；科技树 **312 节点 / 0 pending / 318 边**；弹种表 **2111**（+12）；consumables/provisions **67/91**（common 16/40）；4 个新机制 `vehicleAbilities` = `unguidedRocket` / `externalAmmoModule` / `auxilliaryWeapons` / `shellOverheat`；7 辆既有车 XML 的 `<unlocks>` 研发边重算（属性零变化 → 738 份基线 tank JSON 逐字节不变）；来源与口径见 [game-data-sources.md](game-data-sources.md) §2.7 |
+| 11.22.0 正式版（发布基线 `11.22.0-20261126-mechanics1`，保留回滚） | 本机客户端 `11.22.0.1379_7407169 release/11.22.0` 的 `Data/` 根（**不叠 11.21 SmartDLC packs**——11.22 基础包原生含 Relic D3；Steam buildid 26588673 与本机一致，conf 11.22.0 就绪） | 不适用 | ✅ 已上线（**742 辆 / 7843 件 / 4.53 GB**，`content_digest sha256:7edf65be…`、`manifest_sha256 4976f44f…`；相对 `11.21.0_1-20261125-ui1` manifest 差 **538 路径 / 506 唯一新对象（1049.7 MB）**；36 图整表重导 + 36 张俯视重烘、research 全量重导、ui 1665；v0.4.x WASM/解析契约不变；**r2 相对 r1 仅 34 个 `map/<base>/destructibles.json`**——修正 base key 未随类型库重导落盘；**r3 补 2x 坦克图（743 件）；mechanics1 相对 r3 = +`data/tankMechanics.json` + 187 份 `tank/*.json` 的 `mechanics` 字段（1 added / 187 modified）**；r1/r2/r3 均保留回滚） | **742 辆** = 739 基线 + `Cz30_TBT`(23681) / `GB144_Cutter`(26193) / `A201_Jezevec`(31009)；Relic D3 25201 由 DLC 进正式基线；`data/tank_id_bridge.json` 738→742；提取链修复 `is_collector` tag 口径（0 价覆盖不降级）与 `suspension.physicalWheels`（7 辆）；plan 新增 `client-materials`/`client-locale`/`client-replays`/`research-crew`/`maps-types`/`tank-icons-skin` 等语义面；11.22 地图面：26 space 仅移除 `env_spaceship`、3 图 `.lka` 更新、`destructibles.xml` 83 条原型变化、1,036 个碰撞边界实例改名 `CollisionVolume`/类型 7→10；来源/发布链见 [game-data-sources.md](game-data-sources.md) §5.2 与 [index.md](index.md) 2026-11-27 条目 |
 | 11.21.0_1 SmartDLC 槽位包（origin `datasets/11.21.0_1` → `11.21.0_1-20261114-r1`，**已上线**） | 客户端 SmartDLC `s11.21.0_1.yaml`（2026-11-10 发布：dc `7405732/3/4`）的解包层 `%LOCALAPPDATA%/wotblitz/packs/`（474 件，登录同步后固化快照；dvpm 实际含完整车辆数据 XML，见 [game-data-sources.md](game-data-sources.md) §2.2 packs 段） | 不适用 | ✅ 已上线（r1 占位克隆 → **r1 充实**：11.21.0 基线 + **Relic D3（25201，9 级 AT-SPG 收藏车，107mm 弹鼓泵动炮）** = **739 辆 / 5972 件**，`content_digest sha256:4944aea4…`；apply 变化面 = added 7（25201 全套逐车件）+ changed 10（pb/cache 整表重写件、shellKinds 新全局弹种 136058/136314/136570、crops、It115 模型重导、research 2）+ removed 0，738 基线逐字节复用） | It115_Rinoceronte(17793) 基础模型随 DLC 皮肤更新重导（suspension/tread 不变保留）；26 图场景替换**显式延期**（maps-deferred：场景引用本 DLC 新增的 `00_shared_content` 布局，定性待 11.21.1 全链重导，包内地图保持 11.21.0 烘焙）；车辆数值与 BlitzKit 主站 pb 逐字段交叉一致（仅炮塔 bbox z 属已知部件盒类别）；r1（`11.21.0_1-20261111-r1`，占位克隆）保留回滚；见 [index.md](index.md) 2026-11-14 条目 |
 | 炮声资产（包 `sound/wpn/`，2026-11-14 新增） | 客户端 WwiseSound：`SoundbanksInfo.json.dvpl` 事件表 + `weapon{,_basic}.pck.dvpl`（AKPK）流式 `.wem`（Wwise Vorbis）→ `vgmstream-cli` → OGG；事件闭集 `play_wpn_{small,mid,main,large,huge,huge_extra,auto}_3p`（7 类 × Close/Mid/Far，500 m 衰减） | 不适用（客户端独有音频资产） | ✅ 已发布（2026-11-19 随三现役 release 原地补发：77 件 = 75 OGG ≈3.8 MB + `index.json` + `gun_class.json` 进 manifest，对象硬链接共享；`export_gun_sounds.py` / `export_gun_class.py`：736 车 / 1553 炮） | 数据链见 [game-data-sources.md](game-data-sources.md) §2.8；WotbTools `scene/playback/gunfireAudio.ts` 消费（触发 = 回放 shots 的 `t_fire`）；客户端 Close/Mid/Far 切换阈值未取证（固定 close 层 + WebAudio 距离增益）；音频为 Wargaming 资产，公开发布口径已由产品侧裁定（2026-11-19） |
 
@@ -139,18 +187,20 @@ XI 封面 release `t11r3-20261113-r6` 以 `t11r3-20261113-r4-mechanics` 为基�
   manifest 的 path→sha256 与语义化 `data_version` 决定（排除 `generated`、`upstream_commit`、
   `worktree_dirty` 与重新提取的时间戳），同内容重建不漂移。`manifest.json` /
   `version.json` / `delta.json` / `overhead/` 是发布元数据/中间件，不进入内容清单。
-  当前生产登记的三个 dataset（2026-11-11 命名对齐客户端；`11.21.0_1` 于 2026-11-14 充实发布并接任
-  **default**；两者于 2026-11-25 补发 `ui/**`）：`11.21.0_1`（SmartDLC 槽位，release `11.21.0_1-20261125-ui1`，**739 辆 / 7817 件** =
-  11.21.0 基线 + Relic D3 + UI 1661；26 图场景替换延期，地图平面与 11.21.0 同烘焙）、`11.21.0`
-  （738 辆，release `11.21.0-20261125-ui1`，7810 件，含 `research/tech_tree/**` + UI 1661；前 default，保留回滚）与
+  当前生产登记的四个 dataset（2026-11-11 命名对齐客户端；`11.21.0_1` 于 2026-11-14 充实、
+  2026-11-25 补发 `ui/**`；**2026-11-26 `11.22.0` 接任 default，同日至 2026-11-27 依次发布 r2 → r3（2x 坦克图）→ mechanics1**）：**`11.22.0`（正式版，
+  release `11.22.0-20261129-map-dynamics`，742 辆 / 7843 件，`sha256:f2a4509a…`，default）**、
+  `11.21.0_1`（SmartDLC 槽位，release `11.21.0_1-20261125-ui1`，**739 辆 / 7817 件** =
+  11.21.0 基线 + Relic D3 + UI 1661；保留回滚）、`11.21.0`
+  （738 辆，release `11.21.0-20261125-ui1`，7810 件，含 `research/tech_tree/**` + UI 1661；保留回滚）与
   `11.4.0.138-r5`（唯一可选超测版本，label「超测服 11.4.0.138」，747 辆，release `t11r3-20261125-ui3`，
   **显式选择**；2026-11-11 由 id `supertest` 改名，旧 `?data=supertest` 链接随之失效）。
   旧公开路径 `/v/11.4.0.130/` 和 `/v/11.4.0.138/` 读取同一份最新超测包（同一 `version.json`）；
   `datasets/` 中两个旧 ID 以单段相对符号链接指向 `11.4.0.138-r5`，`catalog`/`verify --root`
   只将规范 ID 写入版本列表，历史 release 目录保留回滚。
   dataset_id 字符集含 `_`（本日放宽；`?data=` 引入 `_` id 前须先部署放宽校验的 WotbTools
-  前端 bundle）。`11.22` 通道待正式服包发布时加入
-  （终态通道：超测服 / 11.21 / 11.22）。`current` 指向 default。`/versions.json` 与
+  前端 bundle）。通道终态：超测服 / 11.21 / **11.22（2026-11-26 上线并接任 default）**。
+  `current` 指向 default。`/versions.json` 与
   `/v/<id>/...` 需 WotbTools 的 Caddyfile redeploy 后生效（2026-11-06 已上线，回读 200）。工具
   `tools/asset_release.py`（`stamp` / `catalog` / `verify` / `delta`）与前端选择器契约见
   [game-data-sources.md](game-data-sources.md) §5.2
@@ -179,16 +229,26 @@ XI 封面 release `t11r3-20261113-r6` 以 `t11r3-20261113-r4-mechanics` 为基�
 （desert_train_02/03、erlenberg_01/02、medvedkovo_02、amigosville_02、milbase_02..05、
 lumber_01、neptune_01）分段表与基础变体一致，共用基础目录。下表按本地 11.21 基线
 （738 辆）计数；`map2d`/`cover` 行按 43 图 + index 计数（36 基础图 + 7 个变体，均有独立 2D/封面）。
-线上当前默认 release 为 `11.21.0_1-20261125-ui1`（739 辆，7817 件 / 4509.1 MB）；
-`11.21.0` 基线 `11.21.0-20261125-ui1` 为 7810 件 / 4505.2 MB（含 `research/tech_tree/**`，
-保留回滚）；两者的 UI 条目共享同一批对象（1648 个唯一对象 / 20.7 MB，13 个同内容路径
+线上当前默认 release 为 `11.22.0-20261129-map-dynamics`（742 辆，7843 件 / 4527.0 MB，`sha256:f2a4509a…`）；
+`11.21.0_1-20261125-ui1`（739 辆，7817 件 / 4509.1 MB）与
+`11.21.0` 基线 `11.21.0-20261125-ui1`（7810 件 / 4505.2 MB，含 `research/tech_tree/**`）
+保留显式选择与回滚；两者的 UI 条目共享同一批对象（1648 个唯一对象 / 20.7 MB，13 个同内容路径
 硬链接），超测通道 `11.4.0.138-r5` 为 747 辆（release `t11r3-20261125-ui3`，含 34 条 UI），
 仅显式选择；逐代增量见
-[game-data-sources.md](game-data-sources.md) §5.2 release 链）：
+[game-data-sources.md](game-data-sources.md) §5.2 release 链）。
+本地 Normandy 效果候选 `11.22.0-20261130-normandy-particles-local`（7,843 件 / 4,545,908,784
+字节，content digest `sha256:c0704e8c…`，manifest 随包重算）相对 `map-dynamics` 仅换
+`map/neptune/scenery.glb` 与 `map/neptune_02/scenery.glb`（52,794,108 B，
+`sha256:ac3f6228…`；基线 43,350,072 B / `sha256:43325372…`），其余全部硬链接，
+`verify --full` PASS，**尚未发布**；新增内容是 10 条固定火焰（`ambientSprites`）与 28 条
+常驻粒子（`ambientParticles`：point 17 / disc 9 / ring 2，含 smoke1、烟囱烟、掩体长寿命
+smoke/fire/glow、燃烧坦克 fire/smoke/sparks），契约见
+[game-data-sources.md](game-data-sources.md) §5.6c）：
 
 | 包内路径 | 文件数 | 来自（见第一节编号） |
 |---|---|---|
 | `glb/{tank_id}/{model,collision}.glb` | 1476 | #8（738 辆 × 2） |
+| `glb/{tank_id}/track_damage.glb` | 742（11.22.0 本地候选） | 提取客户端左右断带节点，合计 186,390,496 字节，原有 7,843 个文件的 SHA-256 不变 |
 | `tank/{tank_id}.json` | 738 | #6（由 `tank_data/` 改名） |
 | `tank_images/{id}.webp` + `crops.json` | 739 | #9（展示裁剪数据面） |
 | `game_data/{id}.json` | 738 | #4 / #5 |
@@ -214,6 +274,17 @@ lumber_01、neptune_01）分段表与基础变体一致，共用基础目录。�
 `variantMappingIncomplete: true`，消费端对带 `mdVariant` 的节点 fail-closed
 （隐藏全部变体节点，不再全量渲染幻影布景）。`terrain.json` 的完整字段/居中
 `worldBounds` 契约见 [game-data-sources.md](game-data-sources.md)「地形高度图布局」。
+
+11.22.0 资产版本 `11.22.0-20261129-map-ultra` 在 `scenery.glb` 内新增折射数据（23 个基础场景、28 个材质）
+和 `extras.skyFlow`（27 个基础场景、27 个材质）。相对 `11.22.0-20261126-mechanics1`
+共更新 41 个 GLB 路径（34 个基础场景、7 个变体），包仍为 7843 件、4526.9 MB，
+内容摘要 `sha256:e8b3ad01e79d8c1f3e4a4c1c08b9cce4f5c0a13ef4e7f74280e2752c5deb56a3`。
+字段、来源与消费条件见 [11.22.0 极致水面与天空动画](game-data-sources.md#11220-极致水面与天空动画)。
+
+后继版本 `11.22.0-20261129-map-dynamics` 给 3 个基础场景的 4 个材质加入 `extras.surfaceFlow`，
+并补齐 `tex0ShiftPerSecond` 和 `texture0Shift` 的导出条件。相对 `map-ultra` 更新
+12 个 GLB 路径（8 个基础场景、4 个变体）。包为 7843 件 / 4527.0 MB，内容摘要
+`sha256:f2a4509aa248df248e3fbd61c51b60f46484c6487e5ede58e2d31e6e55686016`。
 
 打包器：[scripts/export_asset_pack.py](../scripts/export_asset_pack.py)。注意它不是纯拷贝，
 中间有改名与派生：`tank_data/` → `tank/`；`tank_cache.json` 额外派生 `tank_names.json`；
@@ -277,16 +348,20 @@ lumber_01、neptune_01）分段表与基础变体一致，共用基础目录。�
 （版本策略见 [AGENTS.md](../AGENTS.md)；现值以 Cargo.toml / 本目录 index.md §版本与发行为准）。消费方按 **commit + sha256** 锁定，
 落到自己的 `/wasm/<40 位 commit>/` 目录；**不浮动跟随 upstream main**。
 
+### 2.3 `/diffs` 版本变更通道（派生数据，生产已发布）
 ### 2.3 `/diffs` 版本变更通道（旧版客户端的生产静态通道）
 
 `tools/version_diff.py` 把相邻主线 dataset 的语义差异写到 `release/diffs/`
 （`index.json` + 每个 pair 的 `summary.json` / `tanks/<id>.json` / `maps/<id>.json` /
 `items.json`）。它**不是** dataset manifest 的一部分，不占对象库 release 树；本地由
+`scripts/serve_asset_pack.mjs` 第 5 个参数伺服。生产 Caddy 从 `/srv/wotb-assets/diffs/` 伺服，发布时必须与两边
 `scripts/serve_asset_pack.mjs` 第 5 个参数伺服。生产通道于 2026-11-28 上线，发布时必须与两边
 dataset 的不可变 release id 绑定，整 pair 目录不可变，并在页面侧回读
 `/v/<id>/version.json` 校验 release。完整契约、语义配对规则与当前计数见
 [game-data-sources.md](game-data-sources.md) §5.8；WotbTools 页面
 `?view=agent-version-diff&from=&to=` 消费该通道（前端归 WotbTools，无需 WASM pin）。
+
+2026-11-28 14:22（北京时间）生产 Caddy 部署生效后，`/diffs/` 的 62 个文件（140,079 字节）已全部从公网回读。SHA-256、CORS 和缓存策略均匹配，两个版本对的目录、摘要与三份线上 dataset 版本戳一致。索引 SHA-256 为 `5a59983bf5e332ed3aa493589e9c233a128c49343c51c125821f3e7abea38d86`。
 
 11.22 炮管生命值修复本地候选存于 `release/version-diff-gun-health-verified/`。以对应客户端和旧版
 SmartDLC 覆盖层重读逐炮定义，历史端 1558 个炮位、新版端 1561 个炮位均有 `stats.maxHealth`。
@@ -420,6 +495,7 @@ SmartDLC 覆盖层重读逐炮定义，历史端 1558 个炮位、新版端 1561
 | `tools/materialize_destructible_variants.py` | 打包链末端：只给 `destructibles.json` 映射确有差异的地图变体物化独立 `map/<key>/`（共享资产硬链接，index 按 map_id 指向本 key）；必须在 composite 之后、`export_2d_basemaps` **之前**（2D 注册表读 pack index 去重 key——变体先物化才能枚举出 43 key；2026-11-17 实测顺序修正）、`--refresh-manifest` 之前 |
 | `tools/upload_asset_pack_cos.py` | **legacy only**：资产包 → COS 差分上传（旧 APK/回滚；跳过判定 = 桶内 manifest 的逐文件 sha256；新内容走 §2.1 的 Alibaba 新 release） |
 | `tools/version_diff.py` | 相邻主线 dataset 的语义 diff（输入 `data/version_lineage.json` + `release/datasets`，输出 `release/diffs/`；`--strict` 对未解析引用 fail-closed）。契约见 [game-data-sources.md](game-data-sources.md) §5.8；单测 `tools/test_version_diff.py` |
+| `scripts/serve_asset_pack.mjs` | 本机 CORS 伺服 `release/asset_pack`，并（按参数）伺服 `/v/<dataset>/...`、`/versions.json` 与 `/diffs/...`。文件读取失败只影响当前响应，处理方式见[本地资产伺服](game-data-sources.md#本地资产伺服) |
 | `scripts/serve_asset_pack.mjs` | 本机 CORS 伺服 `release/asset_pack`，并（按参数）伺服 `/v/<dataset>/...`、`/versions.json` 与 `/diffs/...` |
 | `scripts/build-wasm.ps1` | WASM 回放解析产物构建（引擎侧，与资产提取无关） |
 

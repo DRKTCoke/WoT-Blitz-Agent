@@ -738,7 +738,11 @@
   "9825": "o-ho",
   "9841": "rover",
   "9857": "skoda-t-45",
-  "9985": "su-101"
+  "9985": "su-101",
+  "25201": "relic-d3",
+  "23681": "tbt",
+  "26193": "cutter",
+  "31009": "jezevec"
  },
  "engine_name": {},
  "generated_from": "data/tanks.pb + data/models.pb（换源前）",

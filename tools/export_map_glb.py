@@ -247,8 +247,9 @@ LOD_CARD_TEX_RE = re.compile(r"(?i)_low\d|_low\.")
 class MaterialLibrary:
     """.sc2 #dataNodes 的 NMaterial 节点库 + parentMaterialKey 继承链解析。"""
 
-    def __init__(self, scene: dict):
+    def __init__(self, scene: dict, *, instance_overrides: bool = False):
         self.by_id: dict[int, dict] = {}
+        self.instance_overrides = instance_overrides
         for node in scene.get("#dataNodes") or []:
             if not isinstance(node, dict) or node.get("##name") != "NMaterial":
                 continue
@@ -263,7 +264,9 @@ class MaterialLibrary:
         self._cache: dict[int, dict] = {}
 
     def resolve(self, material_id: int | None) -> dict:
-        """沿 parentMaterialKey 向上合并：贴图槽/属性/preset 子覆盖父，fxName 取最近非空。
+        """沿 parentMaterialKey 向上合并，fxName 取最近非空。
+
+        车库使用 NMaterial 的实例优先规则。地图导出器默认保留已有的父级覆盖行为。
 
         `presets` = 客户端材质实例的 `enabledPresets`（如 `{"AlphaBlend": true}`，声明该实例
         启用 `Textured.material` 的哪个预设）——此前**完全未读**，导致按 `has_alpha` 一律落到
@@ -283,10 +286,14 @@ class MaterialLibrary:
             node = self.by_id.get(cur)
             if node is None:
                 break
-            merged["textures"].update(node.get("textures") or {})
-            merged["properties"].update(node.get("properties") or {})
-            merged["flags"].update(node.get("flags") or {})
-            merged["presets"].update(node.get("enabledPresets") or {})
+            for dest, source in (("textures", "textures"), ("properties", "properties"),
+                                 ("flags", "flags"), ("presets", "enabledPresets")):
+                values = node.get(source) or {}
+                if self.instance_overrides:
+                    for key, value in values.items():
+                        merged[dest].setdefault(key, value)
+                else:
+                    merged[dest].update(values)
             if merged["fxName"] is None and node.get("fxName"):
                 merged["fxName"] = node["fxName"]
             if merged["materialName"] is None and node.get("materialName"):
@@ -1796,10 +1803,13 @@ def export_map(game_data: pathlib.Path, entry: MapEntry, output_dir: pathlib.Pat
             flat_rgb = tuple(round(v, 4) for v in
                              _prop_floats(mat_desc, "flatColor", (1, 1, 1, 1))[:3])
 
-        anim_layer = bool((mat_desc.get("flags") or {}).get("TEXTURE0_ANIMATION_SHIFT"))
+        flags = mat_desc.get("flags") or {}
+        anim_layer = bool(flags.get("TEXTURE0_ANIMATION_SHIFT"))
+        surface_flow = textured_flowmap(mat_desc) if img is not None and uvs is not None else None
         # 动画混合层（动画位移 + 掩码）：掩码**不烘进 alpha**，改为单独成贴图走 UV1
         # （客户端 albedo 位移、掩码不动，见 _build_material 的同名注释）。
-        anim_mask_layer = bool(anim_layer and mask_path)
+        anim_mask_layer = bool(mask_path and (anim_layer or (
+            surface_flow is not None and (mat_desc.get("presets") or {}).get("AlphaMask"))))
         mask_baked = False
         if mask_path and not anim_mask_layer and uvs1 is not None and img is not None:
             bake_key = (albedo_path, mask_path)
@@ -2063,10 +2073,36 @@ def export_map(game_data: pathlib.Path, entry: MapEntry, output_dir: pathlib.Pat
         # （audit B6 记录的植被/建筑裁切路径）；SpeedTree 卡片由其着色器自带 discard（豁免）。
         alpha_cut = alpha_test_capable(mat_desc, fam)
         alpha_blend_preset = bool((mat_desc.get("presets") or {}).get("AlphaBlend"))
+        lightmapped_scroll = (
+            (mat_desc.get("fxName") or "").rsplit("/", 1)[-1] == "TextureLightmap.material"
+            and lm_img is not None and uvs1 is not None
+        )
+        plain_scroll = ((is_textured_surface(mat_desc) or lightmapped_scroll)
+                        and not mask_path and img is not None and uvs is not None)
+        shift_anim = (_prop_floats(mat_desc, "tex0ShiftPerSecond", (0.0, 0.0))[:2]
+                      if anim_layer and (anim_mask_layer or plain_scroll) else None)
+        shift_static = (_prop_floats(mat_desc, "texture0Shift", (0.0, 0.0))[:2]
+                        if flags.get("TEXTURE0_SHIFT_ENABLED") and (shift_anim is not None or surface_flow)
+                        else None)
+        if shift_static == (0.0, 0.0):
+            shift_static = None  # Same as the client property default.
         sky = is_sky_material(mat_desc, fam)
+        sky_flow = material_flowmap(mat_desc) if sky and img is not None else None
+        flow = sky_flow or surface_flow
+        flow_img = None
+        if flow is not None:
+            flow_img, _ = textures.get(flow[0])
+            kind = "sky_flowmap" if sky_flow is not None else "surface_flowmap"
+            stat = kind if flow_img is not None else f"{kind}_missing"
+            stats[stat] = stats.get(stat, 0) + 1
+        animated_alpha_blend = alpha_blend_preset and (
+            (flow_img is not None and surface_flow is not None) or
+            (plain_scroll and shift_anim is not None)
+        )
         mat_key = (albedo_path, decal_path, mask_path, flat_rgb, has_alpha,
-                   bool(img is not None), anim_layer and mask_path is not None,
+                   bool(img is not None), anim_mask_layer, shift_anim, shift_static,
                    is_water, sky, st_tint, card_occ, tocc_applied,
+                   flow if flow_img is not None else None,
                    # alpha 裁切判据进键：同 albedo 的实例可一个声明 AlphaTest、一个不声明
                    #（客户端一个裁一个不裁），不得串用首个的材质（2026-10-11 walls.sc2）
                    alpha_cut, alpha_blend_preset,
@@ -2099,8 +2135,9 @@ def export_map(game_data: pathlib.Path, entry: MapEntry, output_dir: pathlib.Pat
                 # 水面 = 半透明（MEDIUM 档材质文件 `WaterPerPixelCubemapAlphablend`：
                 # WaterRenderLayer + blend，alpha = 菲涅尔在着色器里给）
                 # 视角淡出效果片也走 GLB 软混合（前端另有专用材质做视角因子）
-                blend=(anim_layer and mask_path is not None) or is_water
+                blend=anim_mask_layer or is_water
                       or blend_by_angle is not None,
+                animated_alpha_blend=animated_alpha_blend,
                 opacity=0.7 if is_water else None,
                 st_tint=st_tint, occ_mean=1.0 if card_occ is not None else None,
                 alpha_cut=alpha_cut, alpha_blend_preset=alpha_blend_preset,
@@ -2108,17 +2145,13 @@ def export_map(game_data: pathlib.Path, entry: MapEntry, output_dir: pathlib.Pat
                 blend_layer=anim_mask_layer,
                 # 掩码单独成贴图 + 位移参数（仅动画混合层；静止掩码层仍走 UV1 烘焙进 alpha）
                 mask_img=(textures.get(mask_path)[0] if anim_mask_layer else None),
-                shift_anim=(_prop_floats(mat_desc, "tex0ShiftPerSecond", (0.0, 0.0))[:2]
-                            if anim_mask_layer else None),
-                shift_static=(_prop_floats(mat_desc, "texture0Shift", (0.0, 0.0))[:2]
-                              if anim_mask_layer and "texture0Shift" in (mat_desc.get("properties") or {})
-                              else None),
+                shift_anim=shift_anim, shift_static=shift_static,
                 lightmap_img=lm_img,
                 img_variant=img_variant,
                 detail_img=detail_img, detail_scale=detail_scale,
                 env=env_desc, water=is_water, water_surface=water_surface,
                 blend_by_angle=blend_by_angle, decal=is_decal,
-                sky=sky,
+                sky=sky, flow=flow, flow_img=flow_img,
                 ground_cm_slot=ground_cm_slot)
         material_index = material_index_by_albedo[mat_key]
 
@@ -2200,6 +2233,20 @@ def export_map(game_data: pathlib.Path, entry: MapEntry, output_dir: pathlib.Pat
 
     # ---- GLB + sidecar + 地面贴图 ----
     scene_extras = {"surfaceFlags": 1}   # 材质级 water/sky 标记为权威（见 _build_material）
+    if entry.space == "33_neptune_nt":
+        from export_map_ambient_sprites import export_scene_ambient_sprites
+
+        sprites = export_scene_ambient_sprites(
+            game_data, scene, iter_entities_recursive(scene), component_by_type, world_transform, glb)
+        is_particle = [bool(sprite.pop("particles", False)) for sprite in sprites]
+        fixed = [sprite for sprite, flag in zip(sprites, is_particle) if not flag]
+        particles = [sprite for sprite, flag in zip(sprites, is_particle) if flag]
+        if fixed:
+            scene_extras["ambientSprites"] = fixed
+            stats["ambient_sprites"] = len(fixed)
+        if particles:
+            scene_extras["ambientParticles"] = particles
+            stats["ambient_particles"] = len(particles)
     if variant_by_map_id:
         scene_extras["variantByMapId"] = variant_by_map_id
     elif variant_mapping_incomplete(variant_labels, variant_by_map_id):
@@ -2334,7 +2381,7 @@ def env_props(mat_desc: dict) -> dict:
     return out
 
 
-# 水面 MEDIUM 档属性缺省（客户端 water-fp.sl:126-128 / water-vp.sl:121-124 的 property 缺省）
+# 水面属性缺省（客户端 water-fp.sl / water-vp.sl）。
 WATER_PROP_DEFAULTS = {
     "normal0Scale": [1.0],
     "normal1Scale": [1.0],
@@ -2344,28 +2391,40 @@ WATER_PROP_DEFAULTS = {
     "fresnelPow": [0.0],
     "reflectionTintColor": [1.0, 1.0, 1.0],
     # HIGH/ULTRA 档（REAL_REFLECTION）：动态反射扰动与太阳高光参数。
-    # MEDIUM 档消费端不会用，但随 extras 全量下发（water_props 全写），
-    # 便于消费端按画质档切换，无需二次导出。
-    "reflectionDistortion": [0.04],
-    "distortionFallSquareDist": [100.0],
+    "reflectionDistortion": [0.0],
+    "distortionFallSquareDist": [1.0],
     "inGlossiness": [0.5],
     "inSpecularity": [0.5],
     "reflectanceColor": [0.5, 0.5, 0.5],
 }
 
+WATER_REFRACTION_DEFAULTS = {
+    "refractionDistortion": [0.0],
+    "refractionTintColor": [1.0, 1.0, 1.0],
+}
+WATER_REFRACTION_MATERIALS = {
+    "WaterAllQualities.material",
+    "WaterPerPixelRealReflectionsRefractions.material",
+}
+
 
 def water_props(mat_desc: dict) -> dict:
-    """水面（MEDIUM 档）逐材质属性：UV 双层滚动 + 菲涅尔 + 反射色调。
+    """逐材质水面属性，含 ULTRA_HIGH 折射色调与扰动。
 
     与 `env_props` 不同：**全写**、不做"只写非缺省项"省略——消费端据此把公式逐项照抄。
     标量属性在表里也写成单元素列表，取值口径与向量一致（`[:n]` + 单元素取标量）。
     （LOW 档另有一组 `decalTintColor`/`reflectanceColor` 属性，我们不采该档故不下发。）
     """
+    shader = (mat_desc.get("fxName") or "").rsplit("/", 1)[-1]
+    supports_refraction = shader in WATER_REFRACTION_MATERIALS
+    defaults = WATER_PROP_DEFAULTS | WATER_REFRACTION_DEFAULTS if supports_refraction else WATER_PROP_DEFAULTS
     out = {}
-    for key, default in WATER_PROP_DEFAULTS.items():
+    for key, default in defaults.items():
         n = len(default)
         vals = [round(float(v), 6) for v in _prop_floats(mat_desc, key, tuple(default))[:n]]
         out[key] = vals if n > 1 else vals[0]
+    if supports_refraction:
+        out["specular"] = bool((mat_desc.get("flags") or {}).get("SPECULAR"))
     return out
 
 
@@ -3035,6 +3094,36 @@ def is_sky_material(mat_desc: dict, family: dict | None = None) -> bool:
     return "skyobject" in text
 
 
+def is_textured_surface(mat_desc: dict) -> bool:
+    return (mat_desc.get("fxName") or "").rsplit("/", 1)[-1] == "Textured.material"
+
+
+def textured_flowmap(mat_desc: dict) -> tuple[str, float, float] | None:
+    presets = mat_desc.get("presets") or {}
+    # Textured.material disables FLOWMAP for both of these Forward presets.
+    if not is_textured_surface(mat_desc) or presets.get("MeshPaint") or presets.get("Outland"):
+        return None
+    return material_flowmap(mat_desc)
+
+
+def material_flowmap(mat_desc: dict) -> tuple[str, float, float] | None:
+    """Resolve the FLOWMAP preset properties (materials-vp.sl and skyobject-materials-vp.sl)."""
+    path = (mat_desc.get("textures") or {}).get("flowmap")
+    if not isinstance(path, str) or not path or not (mat_desc.get("presets") or {}).get("FlowMap"):
+        return None
+    values = []
+    for key in ("flowAnimSpeed", "flowAnimOffset"):
+        default = math.nan if key in (mat_desc.get("properties") or {}) else 0.0
+        try:
+            value, = _prop_floats(mat_desc, key, (default,))
+        except ValueError:
+            return None
+        if not math.isfinite(value):
+            return None
+        values.append(value)
+    return path, values[0], values[1]
+
+
 def bake_uv1_overlays(base_img: Image.Image, decal_img, mask_img,
                        tint, mult, uvs, uvs1, idx: list) -> Image.Image:
     """UV1 覆盖烘焙（materials-fp.sl 客户端公式）：
@@ -3130,6 +3219,7 @@ def apply_flat_tint(img: Image.Image, tint) -> Image.Image:
 def _build_material(glb: GlbBuilder, textures: TextureStore, albedo_path: str | None,
                     mat_desc: dict, img: Image.Image | None, has_alpha: bool,
                     blend: bool = False, opacity: float | None = None,
+                    animated_alpha_blend: bool = False,
                     st_tint=None, occ_mean: float | None = None,
                     alpha_cut: bool = False, alpha_blend_preset: bool = False,
                     blend_layer: bool = False, mask_img: Image.Image | None = None,
@@ -3142,6 +3232,8 @@ def _build_material(glb: GlbBuilder, textures: TextureStore, albedo_path: str | 
                     blend_by_angle: dict | None = None,
                     decal: bool = False,
                     sky: bool = False,
+                    flow: tuple[str, float, float] | None = None,
+                    flow_img: Image.Image | None = None,
                     ground_cm_slot: str | None = None) -> int:
     """albedo 贴图（含透明）→ GLB 材质；无贴图时用贴图均值色兜底。
 
@@ -3175,6 +3267,16 @@ def _build_material(glb: GlbBuilder, textures: TextureStore, albedo_path: str | 
     extras = {}
     if sky:
         extras["sky"] = True
+    if flow is not None and flow_img is not None:
+        path, speed, offset = flow
+        buf = io.BytesIO()
+        # RG are signed vectors encoded in linear UNORM, with the same row order as albedo.
+        flow_img.convert("RGB").transpose(Image.FLIP_TOP_BOTTOM).save(buf, "PNG")
+        extras["skyFlow" if sky else "surfaceFlow"] = {
+            "texture": glb.add_texture(("flowmap", path), buf.getvalue(), "image/png"),
+            "speed": speed,
+            "offset": offset,
+        }
     if decal:
         # 贴花（客户端 decal 路径，判据见 decal_capable）：消费端按
         # `albedo(UV0) × decal槽(UV1).rgb（LSC 图再 × 槽图.a）× 2.0` 渲染，**不受光**。
@@ -3305,9 +3407,8 @@ def _build_material(glb: GlbBuilder, textures: TextureStore, albedo_path: str | 
         if opacity is not None:
             base["alphaMode"] = "BLEND"
             base["pbrMetallicRoughness"]["baseColorFactor"] = [1.0, 1.0, 1.0, opacity]
-        elif blend_layer:
-            # 动画混合层：alpha 来自独立的掩码贴图（UV1），albedo 自身 alpha=255 ——
-            # has_alpha 判据在这里不成立，必须显式声明 BLEND（否则整材质落到 OPAQUE）
+        elif blend_layer or animated_alpha_blend:
+            # 动画层按材质预设或独立 UV1 掩码使用 BLEND，覆盖所有底图 alpha 值。
             base["alphaMode"] = "BLEND"
         elif has_alpha and blend:
             base["alphaMode"] = "BLEND"

@@ -1,7 +1,8 @@
-# 地图画质增强计划（逐项状态见正文：W1/W3/G1/P1 已落地，L2 已撤回，其余仍为计划）
+# 地图画质增强计划
 
 > **状态：W1（动态反射）、W3（反射档位）、G1（草几何档）、P1 已于 2026-11-17 落地
-> （消费端/导出器），L2 已撤回（2026-11-17 用户裁示）；其余项仍为计划，开工前需单独
+> （消费端/导出器），W2（极致折射）与 L3（云层动画）于 2026-11-29 实现。
+> L2 已撤回（2026-11-17 用户裁示）；其余项仍为计划，开工前需单独
 > 确认（"写入计划暂不执行"的原始裁示只对未动工项继续有效）。** 本文记录可选项、
 > 客户端依据、实施边界与验收判据。现役差异总账见
 > [map-render-align-audit.md](map-render-align-audit.md)（40 条），光照专项见
@@ -20,7 +21,7 @@
 | 动态阴影 | 场景 `DirectionalShadowComponent.shadowConfigHigh` | 4 级 `ranges=20/40/64/84m`、`filterRadius=5/3/1/1`、constant/slope bias、`cascadesBlendWidth`、`fadeOutWidth`、`LMGateFactor=0.5–1.5`、`landscapeLMGateFactor`、`shadowColor`、`litDiffuseSpecAmbientMult`（逐图不同） |
 | 风场 | 场景 `WindComponent` | `quaternion`（风向）+ `wc.windSpeed` / `wc.windForce`（逐图） |
 | 草分档 | 场景 VegetationRenderObject ×3 | 实体名 60k/120k/500k；**500 档作者几何 38 顶点/株，OFF 档 27 顶点**（2026-11-17 起导出器已取 500 档几何；实例预算仍 60k，分档预算待做） |
-| 天空云 | 天空材质 `textures.flowmap`（54 个 flowmap 批次） | 客户端双层 flowmap 动画；当前未导 |
+| 天空云 | `Skyobject.material` 的 `FlowMap` 预设 + `textures.flowmap` | 双相位流向贴图，11.22.0 已导出 27 个场景的动画天空材质 |
 | 后期 | `Materials/ColorGrading.material`、`ExposureTonemapping.material` | 全局调色/自动曝光材质存在；**无逐图 LUT 资源**（Data 内只有 UI `grade_booster.sc2` 与坦克 `*_grade` 贴图） |
 | 坦克泥污 | 场景 `MapDirtCoverageSettingsComponent` | `dirtColor`、`dirt_height/dust_normal` 贴图、覆盖/清洗时间、强度（逐地形材质） |
 | 履带印 | 场景 `MapTreadSettingsComponent` | `mtsc.color`、`treadBlending`、`shadowReceiver` |
@@ -32,8 +33,8 @@
 
 ## 1. 水面（优先级最高）
 
-当前现役 = MEDIUM 档（cubemap 预烘反射 + 双层法线 + 菲涅尔 alpha）。距离"客户端 HIGH/ULTRA"
-的差距 = 反射是否来自当帧场景、以及是否做折射。
+均衡及以下使用 cubemap、双层法线与菲涅尔 alpha。高清增加镜像相机反射。
+极致在材质支持时再捕获主相机折射色与深度。
 
 ### W1 — HIGH 档动态反射（推荐 P0）——**已落地（2026-11-17，消费端）**
 
@@ -43,7 +44,7 @@
 > 导出器 `water_props` 已补 `reflectionDistortion`/`distortionFallSquareDist`/`inGlossiness`/
 > `inSpecularity`/`reflectanceColor`（当前候选包尚未重导，消费端用缺省值）。**太阳高光已落地**
 > （water shader BlinnPhong + Fresnel Schlick，参数取 extras props，uSunSpecColor 按曝光
-> 归一）；W2 折射仍待做；W3 反射分辨率/更新频率档位**已落地（2026-11-17，见 W3）**。
+> 归一）；折射与反射档位分别见 W2、W3。
 
 - **客户端依据**：HIGH 材质 `REAL_REFLECTION + FRESNEL_TO_ALPHA`；`water-fp.sl` 采样
   `dynamicReflection` 于**投影坐标**，偏移 = 波法线 × `reflectionDistortion`（距离衰减
@@ -62,17 +63,13 @@
 - **验收**：① 单测：投影 UV/扰动公式纯函数；② 接线守卫：反射 RT 创建/释放随会话；
   ③ 用户视觉：诺曼底/运河/荷兰水面能看到当帧建筑倒影，移动相机倒影随之变化。
 
-### W2 — ULTRA 档折射（P1）
+### W2 — ULTRA 档折射（2026-11-29 已实现）
 
-- **依据**：ULTRA_HIGH 额外 `REAL_REFRACTION`；`water-fp.sl` 采 `dynamicRefraction` +
-  `RETRIEVE_FRAG_DEPTH_AVAILABLE` 深度做扭曲/厚度，`refractionTintColor`/
-  `refractionConstColor`；该档水面**不透明**（`outColor.a=1`）。
-- **做法**：场景色拷贝 + 深度纹理；扭曲采样 + 深度吸收；按档切换不透明/混合。
-- **数据缺口**：`extras.water` 补 `refractionTintColor`/`refractionConstColor`/
-  `refractionDistortion`。
-- **收益**：★★（深水颜色、水下可见度）。
-- **成本**：中（色拷贝/深度；与 W1 共用投影坐标）。
-- **验收**：用户视觉（深水不再一律反射天空，近岸可见水下暗部）；单测扭曲 UV。
+- Steam 11.22.0 的 `water-fp.sl` 读取 `refractionTintColor` 和 `refractionDistortion`，
+  使用场景深度调节近岸扰动、色调与菲涅尔系数，并输出 alpha 1。
+- 极致档为有折射字段的材质从主相机捕获场景色和深度，运行时切档释放折射目标。
+  诺曼底、运河与荷兰可作为用户验收场景。
+- 资产字段和覆盖见 [11.22.0 极致水面与天空动画](game-data-sources.md#11220-极致水面与天空动画)。
 
 ### W3 — 反射质量档位（P1，随 W1）——**已落地（2026-11-17）**
 
@@ -129,15 +126,11 @@ cubemap 等距柱状 1024 → 原生、法线图 mip/各向异性按档。收益
 - **收益**：★★（明暗更接近客户端；可退役部分补偿旋钮）。
 - **成本/风险**：中；与场景快切/暂停的稳定性（需滞回）与高光比场景的过暗风险。
 
-### L3 — 天空云 flowmap 动画（P0/P1，低成本高观感）
+### L3 — 天空云 flowmap 动画（2026-11-29 已实现）
 
-- **依据**：天空材质 `textures.flowmap`（54 批次）；客户端双层滚动。
-- **做法**：导出器随 `extras.sky` 写 flowmap 贴图 + `flowAnimSpeed/Offset`（材质属性，
-  名称以客户端为准，需在导出时读取实际 property）；消费端在 `makeSkyMaterial` 里做双层
-  UV 滚动（`uTime` 走回放时钟/地图墙钟——已有环境时钟）。
-- **收益**：★★（天空不再"贴纸"）。
-- **成本**：低-中（导出字段 + shader 两行）。
-- **验收**：单测 UV 滚动公式；用户视觉看云移动方向与速度。
+- `Skyobject.material` 的 `FlowMap` 预设启用双相位采样。材质 `extras.skyFlow`
+  下发贴图、速度和位移幅度，`makeSkyMaterial` 沿用回放环境时钟，地图预览取初始帧。
+- 11.22.0 新资产版本中 27 个基础场景带动画天空材质。验收可在锡默尔斯多夫与运河对照云层方向和速度。
 
 ### L4 — 逐图风场（P2）
 

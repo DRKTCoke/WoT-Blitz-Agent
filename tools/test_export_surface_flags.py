@@ -51,15 +51,26 @@ def test_water_props_defaults_follow_client_property_values():
                    "normal0ShiftPerSecond": [0.0, 0.0], "normal1ShiftPerSecond": [0.0, 0.0],
                    "fresnelBias": 0.0, "fresnelPow": 0.0,
                    "reflectionTintColor": [1.0, 1.0, 1.0],
-                   "reflectionDistortion": 0.04, "distortionFallSquareDist": 100.0,
+                   "reflectionDistortion": 0.0, "distortionFallSquareDist": 1.0,
                    "inGlossiness": 0.5, "inSpecularity": 0.5,
                    "reflectanceColor": [0.5, 0.5, 0.5]}
-    assert sorted(got) == sorted(WATER_PROP_DEFAULTS)
+    assert got.keys() == WATER_PROP_DEFAULTS.keys()
+
+
+def test_refraction_follows_the_material_template():
+    for name in ("WaterAllQualities", "WaterPerPixelRealReflectionsRefractions"):
+        got = water_props(md(f"~res:/Materials/{name}.material"))
+        assert got["refractionDistortion"] == 0.0
+        assert got["refractionTintColor"] == [1.0, 1.0, 1.0]
+        assert got["specular"] is False
+    no_refraction = md("~res:/Materials/WaterPerPixelCubemapAlphablend.material")
+    no_refraction["properties"] = {"refractionDistortion": prop(0.07)}
+    assert "refractionDistortion" not in water_props(no_refraction)
 
 
 def test_water_props_read_authored_values():
     # erlenberg seaplane 真值（Data 侧实测）：标量落标量、向量落定长列表
-    mat = {"properties": {
+    mat = {"fxName": "~res:/Materials/WaterAllQualities.material", "properties": {
         "normal0Scale": prop(7.7331671714782715),
         "normal1Scale": prop(7.0),
         "normal0ShiftPerSecond": prop(0.0, 0.015382000245153904),
@@ -67,7 +78,9 @@ def test_water_props_read_authored_values():
         "fresnelBias": prop(0.7198669910430908),
         "fresnelPow": prop(0.7107231616973877),
         "reflectionTintColor": prop(0.70099937915802, 0.70099937915802, 0.7236133217811584),
-    }}
+        "refractionDistortion": prop(0.05),
+        "refractionTintColor": prop(0.2, 0.4, 0.8),
+    }, "flags": {"SPECULAR": 1}}
     got = water_props(mat)
     assert got["normal0Scale"] == 7.733167
     assert got["normal1Scale"] == 7.0
@@ -76,6 +89,9 @@ def test_water_props_read_authored_values():
     assert got["fresnelBias"] == 0.719867
     assert got["fresnelPow"] == 0.710723
     assert got["reflectionTintColor"] == [0.700999, 0.700999, 0.723613]
+    assert got["refractionDistortion"] == 0.05
+    assert got["refractionTintColor"] == [0.2, 0.4, 0.8]
+    assert got["specular"] is True
 
 
 if __name__ == "__main__":

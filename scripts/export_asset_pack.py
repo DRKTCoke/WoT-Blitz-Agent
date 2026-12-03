@@ -6,16 +6,17 @@
 
     <包根>/
     ├── index.json                      # 数字 id → key/space/display（前端一次性装载）
-    ├── glb/{tank_id}/model.glb, collision.glb
+      ├── glb/{tank_id}/model.glb, collision.glb, track_damage.glb（可选）
     ├── tank_images/{id}.webp
     ├── tank_images/crops.json          # 逐车封面图内容框（展示层缩放定位；与 tank_images/ 1:1，
     │                                   #   源 data/cache/tank_icon_crops.json ← export_tank_icons --emit-crops）
     ├── suspension/{tank_id}.json       # 逐车悬挂（tools/export_tank_suspension.py，additive）
+    ├── camouflage/, attachments/, garage/  # 装甲查看器，同版客户端导出与独立清单
     ├── data/{tanks.pb, models.pb, tank_cache.json, data_version.json, shellKinds.json,
     │         gunMaskSlices.json, tankMechanics.json}
     ├── research/**                     # 坦克百科配置器数据（data/research 非图标部分：全局目录/
     │                                   #   物品/技能/params/strings + 逐车 modules；图标留 WotbTools）
-    ├── ui/{flags,medals,crew-skills,ribbons,tournament,lobby-icons}/**  # 客户端 UI 单图元素
+    ├── ui/{battle-damage,flags,medals,crew-skills,ribbons,tournament,lobby-icons}/**  # 客户端 UI 单图元素
     │                                   #   （data/cache/ui ← tools/export_ui_elements.py；
     │                                   #    DVPL 剥壳裸 webp，docs/game-data-sources.md §2.9）
     └── map/{key}/
@@ -57,9 +58,11 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT / "tools"))
 from pack_incremental import overlay_bytes
+from camouflage_pack import export_files as camouflage_files, install_tree, inventory_files, validate_version
 from tank_image_overrides import apply_covers, load_catalog, matches_dataset
 
 GROUND_LAYERS = ["cm", "lm", "tile0", "tile1", "mask0", "mask1", "hmap0", "hmap1"]
+VIEWER_ASSETS = ("camouflage", "attachments", "garage")
 
 
 def glb_variant_map(path: Path) -> dict[str, str]:
@@ -140,6 +143,10 @@ def refresh_manifest(out: Path, data: Path) -> int:
             data_version = json.loads(dv_path.read_text(encoding="utf-8"))
         except Exception:
             data_version = None
+    for namespace in VIEWER_ASSETS:
+        index = out / namespace / "index.json"
+        if index.is_file():
+            validate_version(json.loads(index.read_text(encoding="utf-8")), data_version or {}, namespace)
     entries: list[dict] = []
     # `overhead/` = frontend/scripts/bake-ground-overhead.mjs 落进包目录的**中间渲染件**
     # （36×2 个文件 ≈ 2.4 GB），不属于发布内容：打包器从不生成它，但重算模式若把它登记进
@@ -180,10 +187,30 @@ def main() -> None:
     ap.add_argument("--dataset-id", help="WG 原图所属 dataset；与稍后 stamp 的公开路径独立")
     ap.add_argument("--raw-tank-images", type=Path,
                     help="增量候选包的 WG 原始封面目录（与 --refresh-manifest、--dataset-id 一起使用）")
+    ap.add_argument("--camouflage-dir", type=Path,
+                    help="同版涂装导出目录（--all 或 --runtime-from），随包放到 camouflage/")
+    ap.add_argument("--attachments-dir", type=Path, help="同版挂件导出目录，随包放到 attachments/")
+    ap.add_argument("--garage-dir", type=Path, help="同版车库导出目录，随包放到 garage/")
     args = ap.parse_args()
 
     if (args.out / "version.json").exists():
         ap.error("已 stamp 的包不可变；请使用单独的未发布候选目录")
+    viewer_assets = {}
+    for namespace in VIEWER_ASSETS:
+        source = getattr(args, f"{namespace}_dir")
+        if source is None:
+            continue
+        try:
+            if source.resolve().is_relative_to(args.out.resolve()):
+                raise ValueError(f"{namespace} 源目录必须在候选包之外")
+            version = json.loads((args.data / "data_version.json").read_text(encoding="utf-8"))
+            index = json.loads((source / "index.json").read_text(encoding="utf-8"))
+            validate_version(index, version, namespace)
+            files = (camouflage_files(source) if namespace == "camouflage"
+                     else inventory_files(source, namespace))
+            viewer_assets[namespace] = (source, files)
+        except (OSError, ValueError, KeyError) as error:
+            ap.error(str(error))
     if args.refresh_manifest:
         if bool(args.dataset_id) != bool(args.raw_tank_images):
             ap.error("增量覆盖须同时指定 --dataset-id 和 --raw-tank-images")
@@ -195,6 +222,17 @@ def main() -> None:
                 version = json.loads(version_path.read_text(encoding="utf-8"))
                 source = (version.get("preview") or {}).get("source")
             apply_covers(args.out, args.raw_tank_images, matches_dataset(catalog, args.dataset_id, source), catalog)
+        if viewer_assets:
+            if not (args.out / "index.json").is_file():
+                ap.error("增量接入查看器资产需要已有候选资产包")
+            pack_version = json.loads((args.out / "data/data_version.json").read_text(encoding="utf-8"))
+            for namespace, (source, _) in viewer_assets.items():
+                if (args.out / namespace).exists():
+                    ap.error(f"候选包已包含 {namespace}")
+                index = json.loads((source / "index.json").read_text(encoding="utf-8"))
+                validate_version(index, pack_version, namespace)
+            for namespace, (source, files) in viewer_assets.items():
+                install_tree(source, args.out, files, namespace)
         raise SystemExit(refresh_manifest(args.out, args.data))
     if args.raw_tank_images:
         ap.error("全量打包从 --data/cache/tank_images 读取原图")
@@ -221,6 +259,8 @@ def main() -> None:
     out.mkdir(parents=True)
 
     files: list[Path] = []
+    for namespace, (source, assets) in viewer_assets.items():
+        files.extend(install_tree(source, out, assets, namespace))
 
     def cp(src: Path, rel: str) -> bool:
         dst = out / rel

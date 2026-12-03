@@ -10,10 +10,12 @@ from __future__ import annotations
 
 import json
 import pathlib
+import struct
 import subprocess
 import sys
 import tempfile
 import zipfile
+import zlib
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 TOOL = ROOT / "tools/plan_data_version.py"
@@ -31,6 +33,20 @@ def classify_cases() -> None:
         "maps/foo.bin": "maps",
         "version.txt.dvpl": "version",
         "Gfx/UI/icon.png.dvpl": "ui",
+        # 11.22 新增数据面：客户端材质/多语言/回放样例/逐车科技树布局/全局类型库。
+        "Materials/Shaders/Default/water-fp.sl.dvpl": "client-materials",
+        "Materials.custom/shaders/text-outline-fp.sl.dvpl": "client-materials",
+        "Strings/ru.yaml.dvpl": "client-locale",
+        "replays/karelia.wotbreplay/data.wotreplay.dvpl": "client-replays",
+        "Configs/TechTree/china/Ch05_T34_2.yaml.dvpl": "techtree",
+        "XML/destructibles.xml.dvpl": "maps-types",
+        "XML/item_defs/tankmen/avatar.xml.dvpl": "research-crew",
+        "XML/item_defs/item_types.xml.dvpl": "client-config",
+        "XML/gun_effects.yaml.dvpl": "client-fx",
+        "sentry_config.json.dvpl": "client-config",
+        "regions_publish.yaml.dvpl": "client-config",
+        "Gfx/UI/BigTankIcons/usa-A12_T32_skin2.packed.webp.dvpl": "tank-icons-skin",
+        "Gfx/UI/BigTankIcons/usa-A12_T32.packed.webp.dvpl": "tank-icons",
         "Unknown/blob.bin": "unmapped",
     }
     for path, expected in cases.items():
@@ -44,6 +60,14 @@ def classify_cases() -> None:
     assert mp == {"space": "17_karelia_ka"}, mp
     mk = P.classify("maps/karelia/x.bin")[1]
     assert mk == {"key": "karelia"}, mk
+    # 图标国家标签是英文名（british/german/…），不等于 bridge 的 nation（uk/germany）。
+    assert P.strip_icon_nation("british-GB144_Cutter") == "GB144_Cutter"
+    assert P.strip_icon_nation("britsh-GB01_X") == "GB01_X"
+    assert P.strip_icon_nation("other-Oth99_Relic") == "Oth99_Relic"
+    assert P.strip_icon_nation("A12_T32") == "A12_T32"
+    # 图标皮肤变体单独成面（不进包、不按 base 车导出）。
+    assert P.classify("Gfx/UI/BigTankIcons/germany-G115_VK10001P_skin2@2x"
+                      ".packed.webp.dvpl")[0] == "tank-icons-skin"
 
 
 def write_tree(root: pathlib.Path, files: dict[str, str]) -> None:
@@ -51,6 +75,71 @@ def write_tree(root: pathlib.Path, files: dict[str, str]) -> None:
         path = root / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
+
+
+def dvpl_text(text: str) -> bytes:
+    """未压缩 DVPL（footer: unpacked/packed/crc/compression/`DVPL`）。"""
+    payload = text.encode("utf-8")
+    return payload + struct.pack("<III4s4s", len(payload), len(payload),
+                                 zlib.crc32(payload) & 0xFFFFFFFF, b"\x00\x00\x00\x00",
+                                 b"DVPL")
+
+
+def vehicle_scope_rules(tmp: pathlib.Path, extra: list[str]) -> None:
+    """车辆资产归属：持久排除变体 / 开发未实装 / 名册缺口 的语义分界。
+
+    名册 = 客户端 list.xml（含 tutorial/bot/secret TU）；bridge = 包内坦克宇宙。
+    base 与 new 都在名册、都不在 bridge ⇒ 持久排除（不进包）；名册外 ⇒ 开发资产；
+    名册内但 base 未排除 ⇒ 新出现的名册缺口，strict 必须失败。
+    """
+    base, new = tmp / "scope_base", tmp / "scope_new"
+    list_rel = "XML/item_defs/vehicles/usa/list.xml.dvpl"
+    base_list = "<root>\n<A1>\n<id>1</id>\n</A1>\n<Bot>\n<id>2</id>\n</Bot>\n</root>"
+    new_list = ("<root>\n<A1>\n<id>1</id>\n</A1>\n<Bot>\n<id>2</id>\n</Bot>\n"
+                "<New>\n<id>3</id>\n</New>\n</root>")
+    (base / list_rel).parent.mkdir(parents=True, exist_ok=True)
+    (new / list_rel).parent.mkdir(parents=True, exist_ok=True)
+    (base / list_rel).write_bytes(dvpl_text(base_list))
+    (new / list_rel).write_bytes(dvpl_text(new_list))
+    bridge = tmp / "scope_bridge.json"
+    bridge.write_text(json.dumps({"1": {"nation": "usa", "stem": "A1"}}),
+                      encoding="utf-8")
+    scope_extra = ["--tank-bridge", str(bridge),
+                   "--preview-bridge", str(tmp / "scope_missing_preview.json")]
+    icon = "Gfx/UI/BigTankIcons/usa-{}.packed.webp.dvpl"
+    write_tree(base, {icon.format("A1"): "old"})
+    write_tree(new, {
+        icon.format("A1"): "new",      # 已发布车 → tank-icons（changed）
+        icon.format("Bot"): "new",     # 持久排除变体 → vehicle-excluded
+        icon.format("Dev"): "new",     # 名册外开发资产 → vehicle-unreleased
+        icon.format("A1_skin3"): "new",  # 皮肤变体图标 → tank-icons-skin
+        "3d/Maps/chestball/chestball.sc2.dvpl": "new",  # 未登记客户端空间
+    })
+    out = tmp / "scope_plan.json"
+    result = run_plan(base, new, out, strict=True, extra=scope_extra)
+    assert result.returncode == 0, result.stderr
+    plan = json.loads(out.read_text(encoding="utf-8"))
+    assert plan["planes"]["vehicle-excluded"]["added"] == 1, plan["planes"]
+    assert plan["planes"]["vehicle-unreleased"]["added"] == 1, plan["planes"]
+    assert plan["planes"]["tank-icons-skin"]["added"] == 1, plan["planes"]
+    assert plan["planes"]["map-client"]["added"] == 1, plan["planes"]
+    assert plan["unresolvedTanks"] == [], plan["unresolvedTanks"]
+    assert plan["unregisteredMapClient"] == [
+        "3d/Maps/chestball/chestball.sc2.dvpl"], plan["unregisteredMapClient"]
+
+    # 名册新增但 bridge 缺失（base 未排除）⇒ 名册缺口，strict 失败。
+    write_tree(new, {icon.format("New"): "new"})
+    result = run_plan(base, new, tmp / "scope_bad.json", strict=True, extra=scope_extra)
+    assert result.returncode != 0, "new roster tank outside bridge must fail strict"
+
+    # 地图注册表变化时，未登记地图空间不再降级为客户端空间。
+    (new / "3d/Maps/chestball/chestball.sc2.dvpl").unlink()
+    write_tree(base, {"maps.yaml.dvpl": "old-map-registry"})
+    write_tree(new, {"maps.yaml.dvpl": "new-map-registry",
+                     "3d/Maps/chestball/x.sc2.dvpl": "new"})
+    result = run_plan(base, new, tmp / "scope_map_bad.json", strict=True,
+                      extra=scope_extra)
+    assert result.returncode != 0, "unregistered space with registry change must fail"
 
 
 def run_plan(base: pathlib.Path, new: pathlib.Path, out: pathlib.Path, strict: bool,
@@ -161,6 +250,7 @@ def main() -> None:
         assert parsed["counts"]["changed"] == 1, parsed
 
         coverage_derived_outputs(tmp, extra)
+        vehicle_scope_rules(tmp, extra)
 
         # 未知变化 strict 必须失败。
         (new / "Unknown").mkdir()
