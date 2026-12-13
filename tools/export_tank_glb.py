@@ -101,6 +101,7 @@ sys.path.insert(0, str(TOOLS_DIR / "wotbtools"))
 
 from common_io import write_status  # noqa: E402
 from dlc_packs import client_path  # noqa: E402
+from forward_material import forward_material  # noqa: E402
 from glb_buffer_views import append_view  # noqa: E402
 from wotb_sc2 import Sc2ParseError, decode_dvpl, decode_bytes, read_sc2  # noqa: E402
 from wotb_scg import read_scg  # noqa: E402
@@ -479,6 +480,8 @@ class MaterialLib:
                 inst["flags"] = pick.get("flags") or {}
                 if "enabledPresets" in pick:
                     inst["enabledPresets"] = pick["enabledPresets"]
+                if "fxName" in pick:
+                    inst["fxName"] = pick["fxName"]
                 # customCullMode 可能只在皮肤变体里（`F34_ARL_V39_BP_flag_R_mtr`、`It115_Rinoceronte_mtr` 等）
                 if "customCullMode" in pick:
                     inst["customCullMode"] = pick["customCullMode"]
@@ -800,7 +803,7 @@ def _legacy_base(material_name: str | None, stem: str) -> str:
     return mn
 
 
-def _slot_candidates(m: dict, stem: str) -> dict[str, list[str]]:
+def _slot_candidates(m: dict, stem: str) -> dict[str, list[str | None]]:
     """glTF 槽 → 按序尝试的客户端贴图路径（`.tex` 约定；扩展名由 TexStore 拼）。"""
     t = m.get("textures") or {}
     base = _legacy_base(m.get("materialName"), stem)
@@ -812,6 +815,12 @@ def _slot_candidates(m: dict, stem: str) -> dict[str, list[str]]:
         "metallicRoughnessTexture": [t.get("baseRMMap"), f"{img}_RM"],
         "occlusionTexture": [t.get("miscMap"), f"{img}_MISC", f"{img}_MASK"],
     }
+
+
+def _declared_texture_paths(slot: str, candidates: list[str | None]) -> list[str]:
+    """Return authored paths, including legacy albedo and normalmap slots."""
+    declared_count = 2 if slot in ("baseColorTexture", "normalTexture") else 1
+    return [path for path in candidates[:declared_count] if path]
 
 
 def decode_pvr(d: bytes, max_dim: int = 0):
@@ -1187,6 +1196,22 @@ def missing_mr_factors(m: dict) -> tuple[float, float]:
 TRACK_DAMAGE_NODES = {"chassis_track_crash_L", "chassis_track_crash_R"}
 
 
+def tank_material_alpha(game_data: pathlib.Path, material: dict) -> dict:
+    """Translate forward-pass alpha defines, independent of texture pixel values."""
+    _, defines = forward_material(game_data, material)
+    if "ALPHABLEND" in defines:
+        if "ALPHATEST" in defines:
+            raise ValueError(f"Combined alpha blend and test are unsupported: {material.get('materialName')!r}")
+        return {"alphaMode": "BLEND"}
+    if "ALPHATEST" in defines:
+        cutoff = (prop_floats(material, "alphatestThreshold", (0.0,))[0]
+                  if "ALPHATESTVALUE" in defines else 0.5)
+        if not 0 <= cutoff <= 1:
+            raise ValueError(f"Invalid alpha cutoff for {material.get('materialName')!r}: {cutoff}")
+        return {"alphaMode": "MASK", "alphaCutoff": cutoff}
+    return {}
+
+
 def export_visual(sc2_path: pathlib.Path, glb: Glb, tex: TexStore, mode: str, stem: str, *,
                   scene: dict | None = None, preset: str = "Default",
                   authored_pose: bool = False, initial_transform: np.ndarray | None = None,
@@ -1197,7 +1222,8 @@ def export_visual(sc2_path: pathlib.Path, glb: Glb, tex: TexStore, mode: str, st
                   attachment_switches: dict[int, list] | None = None,
                   track_damage: bool = False,
                   scg_path: pathlib.Path | None = None,
-                  geo: Geometry | None = None) -> tuple[list[int], dict, list[int]]:
+                  geo: Geometry | None = None,
+                  game_data: pathlib.Path | None = None) -> tuple[list[int], dict, list[int]]:
     if scene is None:
         scene = read_sc2(decode_dvpl(sc2_path.read_bytes()))
     mats = MaterialLib(scene, preset)
@@ -1212,9 +1238,12 @@ def export_visual(sc2_path: pathlib.Path, glb: Glb, tex: TexStore, mode: str, st
         name = m.get("materialName") or "mat"
         motion = native_texture_scroll(m) if texture_motion else None
         ambient = native_ambient_attenuation(m) if attachment_skin else None
-        alpha_blend = bool(texture_motion and (m.get("presets") or {}).get("AlphaBlend"))
+        alpha = tank_material_alpha(game_data, m) if game_data is not None else None
+        alpha_blend = (alpha.get("alphaMode") == "BLEND" if alpha is not None
+                       else bool(texture_motion and (m.get("presets") or {}).get("AlphaBlend")))
         unlit = alpha_blend and m.get("fxName") == "~res:/Materials/Textured.material"
-        cache_key = (name, alpha_blend, unlit, tuple((key, tuple(value)) for key, value in (motion or {}).items()),
+        cache_key = (name, alpha_blend, unlit, tuple((alpha or {}).items()),
+                     tuple((key, tuple(value)) for key, value in (motion or {}).items()),
                      tuple((key, tuple(value)) for key, value in (ambient or {}).items()))
         if cache_key in mat_cache:
             return mat_cache[cache_key]
@@ -1242,11 +1271,11 @@ def export_visual(sc2_path: pathlib.Path, glb: Glb, tex: TexStore, mode: str, st
                         break
                 if arr is None:
                     if any(cands):
-                        stats["tex_fail"].append(f"{glsl}:{cands[0]} (missing)")
+                        declared = _declared_texture_paths(glsl, cands)
+                        stats["tex_fail"].extend(f"{glsl}:{path} (missing)" for path in declared or [None])
                         if image_format == "png":
-                            explicit = cands[:2] if glsl == "normalTexture" else cands[:1]
-                            if glsl == "baseColorTexture" or any(explicit):
-                                paths = ", ".join(path for path in (explicit if any(explicit) else cands) if path)
+                            if glsl == "baseColorTexture" or declared:
+                                paths = ", ".join(path for path in (declared or cands) if path)
                                 stats.setdefault("required_tex_fail", []).append(f"{glsl}: {paths}")
                                 if glsl == "baseColorTexture":
                                     # `skip_missing_base` consumers drop every batch of a
@@ -1272,7 +1301,8 @@ def export_visual(sc2_path: pathlib.Path, glb: Glb, tex: TexStore, mode: str, st
                 else:
                     existing = None
                     cached_alpha = False
-                    for cand_alpha in (False, True):
+                    alpha_options = (slot == "baseColor" and bool(alpha),) if alpha is not None else (False, True)
+                    for cand_alpha in alpha_options:
                         hit = glb._img_key.get((*base_key, cand_alpha))
                         if hit is not None:
                             existing, cached_alpha = hit, cand_alpha
@@ -1284,7 +1314,7 @@ def export_visual(sc2_path: pathlib.Path, glb: Glb, tex: TexStore, mode: str, st
                             base_alpha_varies = cached_alpha
                         continue
                     out = _prep_texture(arr, slot)
-                    keep_alpha = _has_varying_alpha(out)
+                    keep_alpha = alpha_options[0] if alpha is not None else _has_varying_alpha(out)
                 if glsl == "baseColorTexture":
                     base_alpha_varies = keep_alpha
                 if image_format == "png":
@@ -1310,7 +1340,9 @@ def export_visual(sc2_path: pathlib.Path, glb: Glb, tex: TexStore, mode: str, st
         # 注：早期实现用 `attenuationBoxPosition` 判据，导致 407 个 BlitzKit 标为 MASK 的材质
         # 被输出成不透明（履带渲染成实心板）。
         props = m.get("properties") or {}
-        if alpha_blend:
+        if alpha is not None:
+            mat.update(alpha)
+        elif alpha_blend:
             mat["alphaMode"] = "BLEND"
         elif "alphatestThreshold" in props and base_alpha_varies is not False:
             mat["alphaMode"] = "MASK"
@@ -1703,20 +1735,21 @@ def resolve_tank(game_data: pathlib.Path, nation: str, stem: str) -> dict:
 
 def export_vehicle_model(sc2_path: pathlib.Path, tex: TexStore, mode: str, stem: str,
                          *, embed_track_damage: bool = False,
-                         scg_path: pathlib.Path | None = None) -> tuple[bytes, dict, bool]:
+                         scg_path: pathlib.Path | None = None,
+                         game_data: pathlib.Path | None = None) -> tuple[bytes, dict, bool]:
     glb = Glb(share_payloads=embed_track_damage)
     generator = "wotb-agent local sc2 exporter"
     if not embed_track_damage:
         roots, stats, inactive = export_visual(
-            sc2_path, glb, tex, mode, stem, capture_phase=True, scg_path=scg_path)
+            sc2_path, glb, tex, mode, stem, capture_phase=True, scg_path=scg_path, game_data=game_data)
         return glb.finish(roots, generator, inactive), stats, False
     scene = read_sc2(decode_dvpl(sc2_path.read_bytes()))
     geo = Geometry(scg_path if scg_path is not None
                    else sc2_path.with_name(sc2_path.name.replace(".sc2.dvpl", ".scg.dvpl")))
     roots, stats, inactive = export_visual(
-        sc2_path, glb, tex, mode, stem, scene=scene, geo=geo, capture_phase=True)
+        sc2_path, glb, tex, mode, stem, scene=scene, geo=geo, capture_phase=True, game_data=game_data)
     tracks, _, _ = export_visual(
-        sc2_path, glb, tex, mode, stem, scene=scene, geo=geo, track_damage=True)
+        sc2_path, glb, tex, mode, stem, scene=scene, geo=geo, track_damage=True, game_data=game_data)
     scenes = [{"nodes": roots, "extras": {"wotbTrackDamageScene": None}}]
     if inactive:
         scenes.append({"name": "wotb_inactive_states", "nodes": inactive,
@@ -1728,9 +1761,10 @@ def export_vehicle_model(sc2_path: pathlib.Path, tex: TexStore, mode: str, stem:
 
 
 def export_track_damage(sc2_path: pathlib.Path, tex: TexStore, mode: str, stem: str,
-                        out: pathlib.Path, *, scg_path: pathlib.Path | None = None) -> int:
+                        out: pathlib.Path, *, scg_path: pathlib.Path | None = None,
+                        game_data: pathlib.Path | None = None) -> int:
     glb = Glb()
-    roots, _, _ = export_visual(sc2_path, glb, tex, mode, stem, track_damage=True, scg_path=scg_path)
+    roots, _, _ = export_visual(sc2_path, glb, tex, mode, stem, track_damage=True, scg_path=scg_path, game_data=game_data)
     file = out / "track_damage.glb"
     if not roots:
         file.unlink(missing_ok=True)
@@ -1760,11 +1794,11 @@ def export_tank(game_data: pathlib.Path, tank_id: int, nation: str, stem: str,
         tex = TexStore(res["tex_roots"], max_tex)
         if track_damage_only:
             st["track_damage_bytes"] = export_track_damage(
-                res["model_sc2"], tex, mode, stem, out, scg_path=res["model_scg"])
+                res["model_sc2"], tex, mode, stem, out, scg_path=res["model_scg"], game_data=game_data)
             return st
         data, s, tracks_embedded = export_vehicle_model(
             res["model_sc2"], tex, mode, stem,
-            embed_track_damage=embed_track_damage, scg_path=res["model_scg"])
+            embed_track_damage=embed_track_damage, scg_path=res["model_scg"], game_data=game_data)
         (out / "model.glb").write_bytes(data)
         rows = s.get("nativeCamoPhase") or {}
         (out / "phase.json").write_text(
@@ -1785,7 +1819,7 @@ def export_tank(game_data: pathlib.Path, tank_id: int, nation: str, stem: str,
             st["track_damage_embedded"] = tracks_embedded
         else:
             st["track_damage_bytes"] = export_track_damage(
-                res["model_sc2"], tex, mode, stem, out, scg_path=res["model_scg"])
+                res["model_sc2"], tex, mode, stem, out, scg_path=res["model_scg"], game_data=game_data)
     except Exception as e:  # noqa: BLE001
         st["error"] = f"track damage: {type(e).__name__}: {e}"
     if res["coll_sc2"].exists() and res["coll_scg"].exists():

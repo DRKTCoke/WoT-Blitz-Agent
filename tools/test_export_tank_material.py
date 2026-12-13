@@ -9,11 +9,12 @@
 import pathlib
 import struct
 import sys
+from tempfile import TemporaryDirectory
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent / "wotbtools"))
 
-from export_tank_glb import missing_mr_factors  # noqa: E402
+from export_tank_glb import MaterialLib, _declared_texture_paths, _slot_candidates, missing_mr_factors, tank_material_alpha  # noqa: E402
 
 
 def prop(*vals):
@@ -39,6 +40,37 @@ def test_explicit_metallic_is_honoured_and_clamped():
     assert missing_mr_factors(mat) == (1.0, 0.5)
     mat = {"properties": {"metalness": prop(2.0), "inGlossiness": prop(-1.0)}}
     assert missing_mr_factors(mat) == (1.0, 1.0)      # 越界一律钳到 [0,1]
+
+
+def test_missing_slot_diagnostics_keep_legacy_references():
+    candidates = _slot_candidates({"materialName": "Hummel_mtr", "textures": {
+        "albedo": "images/Hummel_track.tex", "normalmap": "images/Hummel_track_NM.tex",
+    }}, "Hummel")
+    assert _declared_texture_paths("baseColorTexture", candidates["baseColorTexture"]) == ["images/Hummel_track.tex"]
+    assert _declared_texture_paths("normalTexture", candidates["normalTexture"]) == ["images/Hummel_track_NM.tex"]
+    assert _declared_texture_paths("metallicRoughnessTexture", candidates["metallicRoughnessTexture"]) == []
+
+
+def test_forward_alpha_uses_selected_config_shader_and_preset():
+    scene = {"#dataNodes": [{"##name": "NMaterial", "#id": 1, "materialName": "Tank", "configCount": 2,
+                            "configArchive_0": {"configName": "Default", "fxName": "~res:/Materials/Tank.material",
+                                                "properties": {"alphatestThreshold": prop(0.25)}},
+                            "configArchive_1": {"configName": "Track", "fxName": "~res:/Materials/Tank.material",
+                                                "properties": {"alphatestThreshold": prop(0.25)},
+                                                "enabledPresets": {"AlphaTest": True}}}]}
+    with TemporaryDirectory() as tmp:
+        game = pathlib.Path(tmp)
+        (game / "Materials").mkdir()
+        (game / "Materials/Tank.material").write_text(
+            "MaterialTemplate:\n  ULTRA: '~res:/Materials/PBR.material'\n", encoding="utf-8")
+        (game / "Materials/PBR.material").write_text(
+            "Material:\n  Shader: pbr\n  Passes:\n    ShadowMap:\n      UniqueDefines: [ALPHATEST]\n"
+            "  Presets:\n    AlphaTest:\n      UniqueDefines: [ALPHATEST, ALPHATESTVALUE]\n",
+            encoding="utf-8")
+        assert tank_material_alpha(game, MaterialLib(scene).resolve(1)) == {}
+        assert tank_material_alpha(game, MaterialLib(scene, "Track").resolve(1)) == {
+            "alphaMode": "MASK", "alphaCutoff": 0.25,
+        }
 
 
 if __name__ == "__main__":

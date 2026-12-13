@@ -61,7 +61,7 @@ data/cache/local_models/<tank_id>/{model,collision}.glb  ← 本机导出落点�
 8. **碰撞按装甲板号切连续 run**，命名 `<part>_armor_<N>`，与客户端三角序一致（735/735）。
 9. **`.tex` 路径按 base 目录相对解析（`../` 必须归一化，不能剥前缀）。** 跨目录复用贴图写作 `../German/images/Hetzer_GuP.tex`；剥掉 `../` 会拼出不存在路径（曾致 196 辆丢槽位、`G09_Hetzer_GuP` 零贴图）。
 10. **扩展名回退链必须包含 `.dx11.pvr.dvpl`。** 部分槽位 PC 包内仅有 pvr 无 dds（如 `BT-2_track`），影响 160 辆。解码复用 `export_map_glb.py` 的 `decode_pvr3()`。⚠️ **保留 PVR3 的垂直翻转**：坦克侧 DDS 不翻、PVR3 翻（13/13 实测翻转后更接近，545 `T1_track` MAD 43.6→23.1），切勿"对齐 DDS"去掉翻转。
-11. **`alphaTest` 材质判据是"`alphatestThreshold` 属性存在且色贴图 alpha 真有变化"。** `alphaCutoff` 直接取该属性值（0.3/0.05/0.5/0.03 逐值一致）；仅凭属性存在会误判 24%（169 例），加 alpha 变化判据后 **1561/1575（99.1%）** 一致。⚠️ 早期曾误用 `attenuationBoxPosition` 致 407 个 MASK 变不透明，且 `_encode_webp` 强转 RGB 丢掉 1088 个 alpha，导致履带渲染为实心板——修正后 alpha 缺失归零。
+11. **基础车模按客户端 Forward 着色器的有效定义导出 alpha。** 先从当前 `configArchive` 读取 `fxName`，解析最高质量材质模板及实例启用的预设。`ALPHABLEND` 导出 `BLEND`。`ALPHATEST` 导出 `MASK`，两者与色图的像素分布无关。`ALPHATESTVALUE` 启用 `alphatestThreshold`，其着色器缺省值为 0。没有 `ALPHATESTVALUE` 时，裁切阈值为 0.5。OT12 九辆 XI 车的车体采用 `PBR.material` 的不透明基础通道，履带启用 `AlphaTest`。上一代导出器把带阈值属性及变动 alpha 的车体误导成裁切材质。
 12. **UV 集要把 `vertexFormat` 里出现过的全部导出（bit3/4/5 = UV0/UV1/UV2，各 8 字节）。** 实测 139 辆有 UV1、18 辆有 UV2（客户端用 UV1 采样镂空/贴花层），偏移确定性为 `low`/`low+8`/`low+16`，导成 `TEXCOORD_0/1/2`（733 辆原始字节全等、存在性零相反）。
 13. **`doubleSided` 与 `alphaMode` 无关，判据是客户端 `customCullMode == 0`**（DAVA cull mode NONE = 不剔除 ⇒ 双面）。全量 **1598/1598 零反例**（810 双面、786 缺省 + 2 个 `=2` 单面）。⚠️ 该字段可能仅存在于皮肤变体 `configArchive_N`（如 `F34_ARL_V39_BP_flag_R_mtr`/`It115_Rinoceronte_mtr`），`_flatten()` 必须一并带出；严禁与 MASK 绑死（旧绑定致 29 个材质出错）。
 14. **静态变换：非姿态节点的累计局部 TRS 烘进顶点，姿态节点与场景根不烘**（2026-10-10）。姿态节点 = `hull`/`turret_NN`/`gun_NN`/`gun_NN_mask`/`chassis_*`（运行期被矩阵覆盖，烘了会错位，如 Pershing `gun_01` 作者残值 `+0.478z` 会让炮管穿炮盾顶）；场景根是视觉/碰撞/`models.pb` 共用原点（如 M-5-Y 根 `+0.8207y`），不能烘。判据用**局部 TRS 累乘**（父在前子在后）而非 `tc.world*`（含姿态祖先残值；正例 28689 `gun_01_mask_cap` 偏移 `[0,1.855,2.278]` 不烘即贴地）。`IDENTITY_EPS = 1e-5`（低于噪声 1e-6 与最小有效作者值 2 mm 之间）及累计抵消对（`matrix_is_identity`）走字节不变快路径；法线走逆转置 + 归一化，纯平移不碰 NORMAL 段。
@@ -185,3 +185,5 @@ python tools/export_tank_glb.py --all --texture-mode semantic --jobs 8   # → d
 ```
 
 `export_tank_glb.py` 默认写 `data/cache/local_models/`；更新现役资产时须同步到 `data/cache/models/`（两目录保持逐辆逐字节一致），再按 [asset-publishing.md](asset-publishing.md) 打包与发布。
+
+从超测 ZIP 按需物化 `Data` 时，`resourcesPath` 提供模型与碰撞文件，SC2 材质还会引用同系或跨系的 `.tex`。解析这些引用时保留相对于 SC2 的 `../`，按客户端 ZIP 目录定位对应 DDS/PVR 成员并逐件校验大小与 CRC。`_export_status.json` 的 `failed=0` 只说明几何导出成功，发布前还应逐车检查 `tex_fail` 中带源路径的条目。新版诊断同时列出 PBR 槽和旧式 `albedo`、`normalmap` 的声明。旧日志里的 `None` 可能仅表示首选 PBR 槽为空。补齐贴图后，用同一版导出器重导并核对节点、几何 accessor、碰撞和姿态元数据，再给候选包重算 manifest。
