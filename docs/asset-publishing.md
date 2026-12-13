@@ -51,3 +51,37 @@ python scripts/export_asset_pack.py --data "$data" --out "$pack" --refresh-manif
 4. 公网回读 `versions.json`，并运行 `asset_overlay_bundle.py verify-origin --url https://assets.wotbtools.com/v/<dataset> --release <new> --bundle <delta.zip>`。该命令校验公开版本身份和 manifest，并重新下载所有新增或变更的文件比对 SHA-256。运行 WotbTools `deploy/assets/verify.sh`。保留上一 release，回滚使用 `dataset.sh rollback`。COS 仅用于旧版回滚。
    Caddy 对未内容寻址文件使用短 TTL（`max-age=300, must-revalidate`），排障“浏览器仍显示旧图”时先排查 300 s 缓存窗口（App 原生代理带 `If-None-Match` 条件重取，换内容即时生效）。
 5. 新正式版本追加 `data/version_lineage.json` 的相邻关系。核对浏览器在线版本比对，以及仍依赖 `/diffs` 的客户端使用的静态派生数据。数据总账记录本次正式 release、文件数、回读结果与缺口。[*数据总账*](data-inventory.md) · [*版本比对通道*](game-data-sources.md#58-版本变更-diff-通道diffs2026-11-27)
+
+## 4. 清华云盘独立资产入口
+
+WotbTools 的 TX1 网关通过 `https://wotbtools.com/cloud` 提供统一入口。版本目录、manifest、版本比较输入等 `.json` 和 `.pb` 文件由阿里资产服务器供给。模型、地图场景、贴图及其他文件从清华云盘供给。普通 GET 由网关解析云盘下载地址，再由客户端直接下载正文。Range 等请求仍由网关代理。
+
+云盘保存每个已发布版本的完整副本，包含阿里同步分发的小文件。两处共用同一个网关索引，以文件路径选择来源，以 SHA-256 和长度核对字节。阿里的小文件按内容摘要存至 `/srv/wotb-assets/diffs/input-objects/v1/<sha[:2]>/<sha>.gz`。网关对照索引校验阿里返回的正文，错误时返回 502。
+
+从要发布的已 stamp release 准备文件树，`--pack` 可重复，输出需位于同卷的新目录：
+
+```bash
+python tools/prepare_cloud_asset_snapshot.py \
+  --pack /path/to/releases/<release-id> --default <dataset-id> \
+  --content-addressed --out /path/to/new-snapshot
+```
+
+工具从 `asset_release.py` 复用 release 契约，预检逐件 SHA-256，输出 `upload/` 和私有 `index.json`。`upload/` 中的对象是硬链接，准备和上传期间保留源 release，不得原地修改。通过 WotbTools 上传工具把缺失对象加入清华云盘专用的只读分享目录。先回读验证云盘的完整快照，再从同一份索引和本地对象准备阿里小文件。
+
+```bash
+python tools/prepare_cloud_small_origin.py plan \
+  --snapshot /path/to/new-snapshot/index.json --out small-inventory.json
+python tools/prepare_cloud_small_origin.py seed \
+  --inventory small-inventory.json --objects /path/to/new-snapshot/upload/objects \
+  --out small-seed
+# 把工具、清单及种子目录传到阿里资产机，再执行以下命令。
+python prepare_cloud_small_origin.py install \
+  --inventory small-inventory.json --root /srv/wotb-assets \
+  --provided small-seed --missing small-missing.json
+```
+
+按阿里报告的待补清单续传时，`seed --inventory` 可读取 `small-missing.json`。安装复验仍用完整清单。启用或回滚前，确认缺件清单为空，并检查候选索引所需的小文件均可从阿里回读，再原子切换 TX1 网关索引。切换后从统一入口逐件回读改动路径，并复验版本清单、模型的 Range 请求和版本比较。需要从完整云盘副本恢复分发时，移走 TX1 上的 `/srv/wotb-cloud-assets/ali-small-v1.enabled` 并重启云盘网关，然后复验目录和文件。默认生产域 `assets.wotbtools.com` 仍在提供完整发布包。切换默认客户端入口并验证回滚后，才可安排释放旧包中的大文件空间。
+
+全量迁移另用 `tools/prepare_cloud_origin_inventory.py --archive <metadata.tar.gz> --out <snapshot>`。在资产机的发布锁下读取 `versions.json`、`current`、`datasets`、`diffs` 和 `releases/*/{manifest,version,delta}.json`，流式归档到迁移工作机。工具生成现役私有网关索引、每个公开对象的原始读取路径、历史元数据和唯一对象清单。现役任务按冻结清单复制；`stage_cloud_origin_history.py` 可通过已授权的 SSH 身份把历史独有对象流式读取到本地对象库，逐个校验后落盘。网关按 `objects/<sha[:2]>/<sha>` 回源，保留根入口、`/v` 别名和 `/diffs`。暂存完成的候选需经过逐件哈希回读才能启用，原始 release 保留到回滚演练通过。
+
+部署步骤见 [WotbTools 云盘代理手册](https://github.com/A158Coke/WotbTools/blob/main/deploy/assets/cloud/README.md)。
