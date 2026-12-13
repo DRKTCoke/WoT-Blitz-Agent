@@ -96,16 +96,10 @@ def sync_tree(out: pathlib.Path, rel: str, src_dir: pathlib.Path,
               report: dict[str, int] | None = None) -> None:
     """把一个逐项目录（glb/{id}/ 等）同步到 out/rel：新增/变化覆盖，源端不存在的旧文件删除。"""
     dst_dir = out / rel
-    keep: set[str] = set()
-    if src_dir.is_dir():
-        for src in sorted(src_dir.rglob("*")):
-            if not src.is_file():
-                continue
-            child = src.relative_to(src_dir).as_posix()
-            keep.add(child)
-            action = overlay_file(out, f"{rel}/{child}", src)
-            if report is not None:
-                report[action] = report.get(action, 0) + 1
+    # Remove stale spellings first. On Windows a same-bytes overlay can reuse
+    # back.webp for Back.webp, then a case-sensitive cleanup deletes the new file.
+    keep = {src.relative_to(src_dir).as_posix(): src
+            for src in sorted(src_dir.rglob("*")) if src.is_file()}
     if dst_dir.is_dir():
         for dst in sorted(dst_dir.rglob("*"), reverse=True):
             if dst.is_file() and dst.relative_to(dst_dir).as_posix() not in keep:
@@ -115,6 +109,10 @@ def sync_tree(out: pathlib.Path, rel: str, src_dir: pathlib.Path,
         for dst in sorted(dst_dir.rglob("*"), reverse=True):
             if dst.is_dir() and not any(dst.iterdir()):
                 dst.rmdir()
+    for child, src in keep.items():
+        action = overlay_file(out, f"{rel}/{child}", src)
+        if report is not None:
+            report[action] = report.get(action, 0) + 1
 
 
 def copy_writable_tree(src: pathlib.Path, dst: pathlib.Path) -> None:

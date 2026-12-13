@@ -1819,6 +1819,13 @@ def export_map(game_data: pathlib.Path, entry: MapEntry, output_dir: pathlib.Pat
             albedo_path = global_tex_index.get(stem)
             if albedo_path is not None:
                 stats["env_albedo_fallback"] = stats.get("env_albedo_fallback", 0) + 1
+        # OT12 起部分地面系统（如 27_picada 的 outlands 环）把 albedo 声明在
+        # outlandAlbedoBlendMap 槽——标准 albedo 缺失时按 albedo 语义回退
+        # （客户端 Terrain 材质链；37 图扫描仅 picada 使用该槽）。
+        if albedo_path is None:
+            albedo_path = (mat_desc.get("textures") or {}).get("outlandAlbedoBlendMap")
+            if albedo_path is not None:
+                stats["outland_albedo_fallback"] = stats.get("outland_albedo_fallback", 0) + 1
         if albedo_path and uvs is not None:
             img, has_alpha = textures.get(albedo_path)
         else:

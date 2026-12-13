@@ -1,0 +1,123 @@
+"""Mandatory content contract for new releases. Historical releases keep their old contract."""
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+import re
+
+from camouflage_pack import read_json, validate_version
+
+VIEWER = ("camouflage", "attachments", "garage")
+MODULES = (*VIEWER, "gun-effects")
+REQUIRED = {"index.json", "data/data_version.json", "data/tanks.pb", "data/models.pb",
+            "research/meta.json", *(name + "/index.json" for name in MODULES),
+            *(name + "/inventory.json" for name in VIEWER), "camouflage/catalog.json",
+            "camouflage/patterns.json", "camouflage/masks.json", "camouflage/icons.json",
+            "attachments/effects/index.json"}
+
+
+def content_id(manifest: dict) -> str:
+    # Bind the finalized file set independently of manifest timestamps and git provenance.
+    rows = sorted((row["path"], row["sha256"]) for row in manifest["files"] if row["path"] != "data/data_version.json")
+    version = {k: v for k, v in manifest["data_version"].items() if k != "finalized"}
+    return hashlib.sha256(json.dumps([version, rows], sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def check_modules(pack: Path, manifest: dict) -> None:
+    entries = {entry["path"]: entry for entry in manifest["files"]}
+    paths = set(entries)
+    missing = REQUIRED - paths
+    if missing:
+        raise ValueError(f"Missing required asset files: {sorted(missing)}")
+    version = read_json(pack / "data/data_version.json")
+    if version != manifest["data_version"]:
+        raise ValueError("data/data_version.json differs from manifest.data_version")
+    if not version.get("client_build"):
+        raise ValueError("Missing client build pin")
+    for name in VIEWER:
+        validate_version(read_json(pack / name / "index.json"), version, name)
+        inventory = read_json(pack / name / "inventory.json")["files"]
+        expected = {path for path in paths if path.startswith(name + "/")} - {name + "/inventory.json"}
+        if len(inventory) != len(expected) or {name + "/" + row["path"] for row in inventory} != expected:
+            raise ValueError(f"{name} inventory file set differs from manifest")
+        for row in inventory:
+            actual = entries[name + "/" + row["path"]]
+            if any(row[key] != actual[key] for key in ("bytes", "sha256")):
+                raise ValueError(f"{name} inventory mismatch: {row['path']}")
+
+    def require(rel: str) -> None:
+        if rel not in paths or entries[rel]["bytes"] <= 0:
+            raise ValueError(f"Missing or empty required asset: {rel}")
+
+    for rel in REQUIRED:
+        require(rel)
+    for prefix in ("sound/wpn/", "tank_images/", "ui/", "attachments/parts/"):
+        if not any(path.startswith(prefix) for path in paths):
+            raise ValueError(f"Missing asset group: {prefix}")
+
+    roster = {p.split("/")[1] for p in paths if re.fullmatch(r"glb/[0-9]+/model\.glb", p)}
+    if not roster or len(roster) != version["tank_count"]:
+        raise ValueError("Model count does not match the dataset roster")
+    for tank in sorted(roster):
+        for rel in ("model.glb", "collision.glb", "phase.json"):
+            require(f"glb/{tank}/{rel}")
+        require(f"camouflage/vehicles/{tank}.json")
+    maps = {row["key"] for row in read_json(pack / "index.json")["maps"].values()}
+    if not maps:
+        raise ValueError("Empty map index")
+    for key in sorted(maps):
+        require(f"map2d/{key}.webp")
+        for rel in ("terrain.json", "scenery.glb", "ground.webp", "bases.json"):
+            require(f"map/{key}/{rel}")
+
+    for name in ("camouflage", "attachments"):
+        index = read_json(pack / name / "index.json")
+        if not index["items"] or index.get("vehicleErrors"):
+            raise ValueError(f"Incomplete {name} registration or vehicle bindings")
+    camouflage = read_json(pack / "camouflage/index.json")
+    if camouflage.get("profile") != "runtime":
+        raise ValueError("The viewer requires runtime camouflage assets")
+    for item in camouflage["items"]:
+        for tank, preset in item.get("presets", {}).items():
+            if tank not in roster:
+                raise ValueError(f"Camouflage vehicle outside dataset: {tank}")
+            if file := preset["preview"].get("file"):
+                require("camouflage/" + file)
+    for item in read_json(pack / "attachments/index.json")["items"]:
+        for tank, placement in item["placements"].items():
+            if tank not in roster:
+                raise ValueError(f"Attachment vehicle outside dataset: {tank}")
+            for part in placement["parts"]:
+                require("attachments/" + part["file"])
+                for state in part.get("states", {}).values():
+                    if "file" in state:
+                        require("attachments/" + state["file"])
+
+    garage = read_json(pack / "garage/index.json")
+    if garage["default"] not in {scene["id"] for scene in garage["scenes"]}:
+        raise ValueError("Missing default garage")
+    for scene in garage["scenes"]:
+        for field in ("file", "preview"):
+            require("garage/" + scene[field])
+        if scene.get("environmentFile"):
+            require("garage/" + scene["environmentFile"])
+    effects = read_json(pack / "gun-effects/index.json")
+    if effects["schema"] != 1 or not effects["vehicles"] or not effects["effects"]:
+        raise ValueError("Empty or invalid gun-effects index")
+    for group in effects["effects"].values():
+        if not group:
+            raise ValueError("Empty effect group")
+        for asset in group.values():
+            require("gun-effects/" + asset)
+
+
+def require_finalized(pack: Path, manifest: dict) -> None:
+    check_modules(pack, manifest)
+    version = manifest["data_version"]
+    if not any(re.fullmatch("[0-9a-f]{64}", version.get(key) or "")
+               for key in ("client_snapshot_sha256", "source_plan_sha256")):
+        raise ValueError("Missing same-client snapshot or incremental plan digest")
+    proof = version.get("finalized") or {}
+    if proof.get("schema") != 1 or proof.get("files_sha256") != content_id(manifest):
+        raise ValueError("Candidate changed or is incomplete. Run finalize_data_version.py before stamp")

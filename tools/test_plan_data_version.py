@@ -119,6 +119,10 @@ def vehicle_scope_rules(tmp: pathlib.Path, extra: list[str]) -> None:
     result = run_plan(base, new, out, strict=True, extra=scope_extra)
     assert result.returncode == 0, result.stderr
     plan = json.loads(out.read_text(encoding="utf-8"))
+    from plan_data_version import digest_dir, source_digest
+    files = digest_dir(new)
+    assert plan["strict_source_sha256"] == source_digest(files)
+    assert plan["strict_source_sha256"] != source_digest({**files, "added": {"sha256": "a" * 64}})
     assert plan["planes"]["vehicle-excluded"]["added"] == 1, plan["planes"]
     assert plan["planes"]["vehicle-unreleased"]["added"] == 1, plan["planes"]
     assert plan["planes"]["tank-icons-skin"]["added"] == 1, plan["planes"]
@@ -131,6 +135,7 @@ def vehicle_scope_rules(tmp: pathlib.Path, extra: list[str]) -> None:
     write_tree(new, {icon.format("New"): "new"})
     result = run_plan(base, new, tmp / "scope_bad.json", strict=True, extra=scope_extra)
     assert result.returncode != 0, "new roster tank outside bridge must fail strict"
+    assert "strict_source_sha256" not in json.loads((tmp / "scope_bad.json").read_text(encoding="utf-8"))
 
     # 地图注册表变化时，未登记地图空间不再降级为客户端空间。
     (new / "3d/Maps/chestball/chestball.sc2.dvpl").unlink()

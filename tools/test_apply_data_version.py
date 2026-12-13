@@ -75,6 +75,26 @@ def incremental_overlay(tmp: pathlib.Path) -> None:
     assert not (out / "tank/2.json").exists(), "stale item must be deleted"
     assert report.get("deleted") == 1, report
 
+    # An unchanged hardlinked file with a case-only name change must survive
+    # cleanup under the exact client spelling, including its parent directory.
+    old = tmp / "ui-base"
+    (old / "ribbons/icons").mkdir(parents=True)
+    (old / "ribbons/icons/back.webp").write_bytes(b"same")
+    (old / "ribbons/stale.webp").write_bytes(b"old")
+    dest = tmp / "ui-out"
+    P.clone_base(old, dest)
+    source = tmp / "ui-source"
+    (source / "Icons").mkdir(parents=True)
+    (source / "Icons/Back.webp").write_bytes(b"same")
+    (source / "Icons/Other.webp").write_bytes(b"new")
+    for _ in range(2):
+        P.sync_tree(dest, "ribbons", source)
+        installed = {p.relative_to(dest).as_posix(): p.read_bytes()
+                     for p in dest.rglob("*") if p.is_file()}
+        assert installed == {"ribbons/Icons/Back.webp": b"same", "ribbons/Icons/Other.webp": b"new"}
+    assert (old / "ribbons/icons/back.webp").read_bytes() == b"same"
+    assert (old / "ribbons/stale.webp").read_bytes() == b"old"
+
 
 def dry_run_and_fail_closed(tmp: pathlib.Path) -> None:
     base = tmp / "pack"
