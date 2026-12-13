@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 
 from export_tank_glb import entity_components, nested
 from export_tank_camouflage import visit
 from export_attachment_particles import EffectStart
+from attachment_preview_scenario import cosmetic_scenario_actions
 
 
 # User-event ids as stored in the ActionComponent archive. A preview always
@@ -13,6 +15,8 @@ from export_attachment_particles import EffectStart
 PREVIEW_EVENTS = {
     "garage": ("TankAliveInHangar", "TankIsShownInNewScreen"),
     "battle": ("TankAliveInBattle", "onBattleStart", "BattleStartWithNoLeague"),
+    "idle": ("State Activated",),
+    "alarm-clock": ("Alarm Clock",),
     "kill": ("KillEnemy",),
     "ammo-bay": ("KillEnemyAmmoBayDestroyed",),
     "ram": ("KillEnemyRam",),
@@ -46,7 +50,7 @@ def preview_states(*scenes: dict) -> tuple[str, ...]:
     events = set()
     for scene in scenes:
         actions, _ = attachment_actions(scene)
-        events.update(action.event for action in actions if action.event)
+        events.update(action.event for action in actions if action.event and not action.ambiguous)
     if not events:
         return ()
     return tuple(state for state, group in PREVIEW_EVENTS.items()
@@ -56,7 +60,7 @@ def preview_states(*scenes: dict) -> tuple[str, ...]:
 def preview_events(state: str | None, actions: list[Action]) -> tuple[str, ...]:
     """Events replayed for one preview state, including the client's battle prefix."""
     events = PREVIEW_EVENTS.get(state, ()) if state is not None else ()
-    if state not in (None, "garage", "battle") and state not in LEAGUE_STATES:
+    if state not in (None, "garage", "battle", "idle", "alarm-clock") and state not in LEAGUE_STATES:
         events = ("TankAliveInBattle", *events)
     if state in ("garage", "battle") and any(action.event == "VehicleHasNoLeague"
                                              for action in actions):
@@ -75,6 +79,8 @@ class Action:
     owner: int | None = None
     relay: str | None = None
     ambiguous: bool = False
+    activation: tuple[int, int] | None = None
+    finish_owner: int | None = None
 
 
 def unmapped_action_targets(actions: list[Action]) -> set[int]:
@@ -84,7 +90,8 @@ def unmapped_action_targets(actions: list[Action]) -> set[int]:
     controlled = set()
     for event, owner in queued:
         for action in actions:
-            if action.event != event or (owner is not None and action.owner != owner):
+            if (action.activation is not None or action.finish_owner is not None or action.event != event
+                    or (owner is not None and action.owner != owner)):
                 continue
             if action.relay:
                 relay = (action.relay, action.owner)
@@ -93,7 +100,8 @@ def unmapped_action_targets(actions: list[Action]) -> set[int]:
                     queued.append(relay)
             elif not action.ambiguous:
                 controlled.update(id(target) for target in action.targets)
-    return {id(target) for action in actions if not action.ambiguous
+    return {id(target) for action in actions if not action.ambiguous and action.activation is None
+            and action.finish_owner is None
             for target in action.targets} - controlled
 
 
@@ -114,6 +122,7 @@ def attachment_actions(scene: dict, *, report_unsupported: bool = False) -> tupl
     """Return resolvable actions and named events that need other client semantics."""
     actions = []
     pending = set()
+    parents = {id(child): parent for parent, _, _ in visit(scene) for child in nested(parent)}
     for owner, components, _ in visit(scene):
         for action in (components.get("ActionComponent") or {}).values():
             if not isinstance(action, dict) or "act.type" not in action:
@@ -129,15 +138,32 @@ def attachment_actions(scene: dict, *, report_unsupported: bool = False) -> tupl
                 continue
             delay, path = action.get("act.delay"), action.get("act.entityName")
             repeats = action.get("act.stopAfterNRepeats")
-            if (trigger not in (1, 2) or (trigger == 2 and not event) or not isinstance(path, str)
+            state = action.get("act.stateActivated", -1)
+            switch = components.get("StateSwitcherComponent")
+            activation = None
+            # The client registers 3 as Fragment Finish and 8 as Sequence Finish.
+            # A one-shot file-backed clip reaches both at the same duration.
+            completion = (trigger in (3, 8) and kind == 8 and "MotionComponent" in components)
+            if trigger == 11 and switch and type(state) is int and state >= 0 and switch.get(f"ssc.state{state}"):
+                activation = (id(switch), state)
+                if kind not in (1, 4, 6, 7):
+                    pending.add(event)
+                    continue
+            if ((trigger not in (1, 2) and activation is None and not completion) or (trigger == 2 and not event)
+                    or (trigger != 11 and state != -1) or not isinstance(path, str)
                     or not isinstance(delay, (int, float)) or not 0 <= delay < float("inf")
                     or action.get("act.delayVariation", 0) != 0
-                    or action.get("act.stateActivated", -1) != -1
                     or not isinstance(repeats, int) or repeats == 0 or repeats < -1
                     or (kind == 1 and action.get("act.stopWhenEmpty", False))):
                 pending.add(event)
                 continue
             targets = _resolve_targets(owner, path)
+            if completion and not targets:
+                parent = parents.get(id(owner))
+                while parent is not None and parent.get("name") != path:
+                    parent = parents.get(id(parent))
+                if parent is not None:
+                    targets = [parent]
             if len(targets) != 1:
                 pending.add(event)
                 if kind == 1:
@@ -145,7 +171,7 @@ def attachment_actions(scene: dict, *, report_unsupported: bool = False) -> tupl
                                     for node in (target, *(node for node, _, _ in visit(target)))
                                     if "ParticleEffectComponent" in entity_components(node))
                     actions.append(Action(effects, kind, event, delay, repeats,
-                                          owner=id(owner), ambiguous=True))
+                                          owner=id(owner), ambiguous=True, activation=activation))
                 continue
             target = targets[0]
             if kind == 8:
@@ -154,10 +180,14 @@ def attachment_actions(scene: dict, *, report_unsupported: bool = False) -> tupl
                 if not switch or not isinstance(index, int) or (index != -1 and switch.get(f"ssc.state{index}") is None):
                     pending.add(event)
                     continue
-                actions.append(Action((switch,), kind, event, delay, repeats, index, owner=id(owner)))
+                actions.append(Action((switch,), kind, event, delay, repeats, index, owner=id(owner),
+                                      finish_owner=id(owner) if completion else None))
             elif kind in (6, 7):
                 if "MotionComponent" in entity_components(target):
-                    actions.append(Action((target,), kind, event, delay, repeats, owner=id(owner)))
+                    actions.append(Action((target,), kind, event, delay, repeats, owner=id(owner),
+                                          activation=activation))
+                else:
+                    pending.add(event)
             elif kind == 10:
                 relay = action.get("act.eventToTrigger")
                 if target is owner and isinstance(relay, str) and relay and repeats == 1:
@@ -168,15 +198,24 @@ def attachment_actions(scene: dict, *, report_unsupported: bool = False) -> tupl
                 effects = tuple(node for node in (target, *(node for node, _, _ in visit(target)))
                                 if "ParticleEffectComponent" in entity_components(node))
                 if effects:
-                    actions.append(Action(effects, kind, event, delay, repeats, owner=id(owner)))
+                    actions.append(Action(effects, kind, event, delay, repeats, owner=id(owner), activation=activation))
                 else:
                     pending.add(event)
+    commands, scenario_pending = cosmetic_scenario_actions(scene, tuple(
+        dict.fromkeys(event for group in PREVIEW_EVENTS.values() for event in group)))
+    pending.update(scenario_pending)
+    for event, kind, target, value, activation in commands:
+        action = Action((target,), kind, event, 0, value if kind == 6 else -1,
+                        switch_index=value if kind == 8 else None)
+        actions.append(action)
+        if activation is not None and kind == 6:
+            actions.append(Action((target,), kind, "", 0, value, activation=activation))
     return actions, pending
 
 
 def apply_attachment_preview(scene: dict, actions: list[Action], events: tuple[str, ...],
                              *, motion_starts=None, root_hide_times=None, particle_loop_times=None,
-                             switch_timelines=None):
+                             switch_timelines=None, source: Path | None = None):
     """Play Added and the selected authored events; report switches that change later."""
     controlled = {id(node) for action in actions if action.kind == 1 for node in action.targets}
     starts = {id(node): None if id(node) in controlled else 0.0 for node, c, _ in visit(scene)
@@ -197,16 +236,51 @@ def apply_attachment_preview(scene: dict, actions: list[Action], events: tuple[s
                 partial = True
             return
         for index, action in enumerate(actions):
-            if action.event != event or (owner is not None and action.owner != owner):
+            if (action.activation is not None or action.finish_owner is not None or action.event != event
+                    or (owner is not None and action.owner != owner)):
                 continue
             time = at + action.delay
             if action.relay:
                 collect(action.relay, time, order, (*ancestry, (owner, event, at)), action.owner)
             elif not action.ambiguous:
                 selected.append((time, order, index, action))
+                if action.kind == 8:
+                    for activation_index, activated in enumerate(actions):
+                        if not activated.ambiguous and activated.activation == (id(action.targets[0]), action.switch_index):
+                            selected.append((time + activated.delay, order, activation_index, activated))
 
     for order, event in enumerate(dict.fromkeys(("", *events))):
         collect(event, 0, order)
+    callbacks = [action for action in actions if action.finish_owner is not None]
+    if callbacks:
+        from export_attachment_motion import read_attachment_clip
+
+        for callback in callbacks:
+            cues = [(time, order, index, action, target) for time, order, index, action in selected
+                    if action.kind in (6, 7) for target in action.targets if id(target) == callback.finish_owner]
+            if not cues:
+                continue
+            time, order, index, action, target = cues[0]
+            motion = entity_components(target)["MotionComponent"]
+            if (source is None or len(cues) != 1 or action.kind != 6 or action.repeats != 1
+                    or motion.get("motion.playbackRate", 1.0) != 1.0):
+                partial = True
+                continue
+            try:
+                path = source.parent / (motion["motion.filepath"] + ".dvpl")
+                duration, _ = read_attachment_clip(path)
+            except (KeyError, OSError, ValueError):
+                partial = True
+                continue
+            at = time + duration + callback.delay
+            if any(other.kind == 8 and other.targets[0] is callback.targets[0]
+                   and time < other_time < at for other_time, _, _, other in selected):
+                partial = True
+                continue
+            selected.append((at, order, index, callback))
+            for activation_index, activated in enumerate(actions):
+                if not activated.ambiguous and activated.activation == (id(callback.targets[0]), callback.switch_index):
+                    selected.append((at + activated.delay, order, activation_index, activated))
     if motion_starts is not None:
         motion_starts.update((id(target), []) for action in actions if action.kind in (6, 7) for target in action.targets)
     roots = list(nested(scene))

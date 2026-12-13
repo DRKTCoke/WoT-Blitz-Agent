@@ -18,6 +18,7 @@ from typing import Iterator
 import numpy as np
 
 from export_map_ambient_sprites import ATTACHMENT_BLENDING, _atlas, _curve_keys, _emission_quat, _emitter, _particle_sprite, _soft_depth_slope
+from attachment_particle_sockets import particle_socket_poses
 from export_tank_glb import (
     Geometry, compose_static, decode_bytes, entity_components, is_pose_node, matrix_trs, nested,
     state_keep_children,
@@ -1197,7 +1198,8 @@ def _stripe_parent(layer, emitter):
             "lodMask": layer["activeLODS"]}
 
 
-def _nested_point_sprites(layer, emitter, transform, position, scale, duration, offset, read_atlas):
+def _nested_point_sprites(layer, emitter, transform, position, scale, duration, offset, read_atlas, *,
+                          socket_pose=None):
     """Propagate the finite parent trajectory into its inherited single sprites."""
     inner = layer.get("innerEmitter")
     direction = emitter.get("emissionVector")
@@ -1209,12 +1211,24 @@ def _nested_point_sprites(layer, emitter, transform, position, scale, duration, 
                                              "simplifiedForces", "applyGlobalForces"))):
         return [], False
     start, end, rate, life = (layer.get(k) for k in ("startTime", "endTime", "number", "life"))
-    if not (all(isinstance(v, (int, float)) and np.isfinite(v) for v in (start, end, rate, life))
-            and 0 <= start < end <= duration and rate > 0 and 0 < life <= 6):
+    if not (all(isinstance(v, (int, float)) and np.isfinite(v) for v in (start, end, life))
+            and 0 <= start < end <= duration and 0 < life <= 6):
         return [], False
-    count = math.floor((end - start) * rate)
-    if not 0 < count <= 64:
-        return [], False
+    step = 1 / 60
+    if layer.get("isSingle") is True:
+        # A single parent spawns on its first eligible update. Limit this
+        # path to windows that close before it can need a replacement.
+        first = (math.floor(start / step) + 1) * step
+        if first > end or first + life <= end:
+            return [], False
+        births = [first]
+    else:
+        if not isinstance(rate, (int, float)) or not np.isfinite(rate) or rate <= 0:
+            return [], False
+        count = math.floor((end - start) * rate)
+        if not 0 < count <= 64:
+            return [], False
+        births = [start + (i + 1) / rate for i in range(count)]
     try:
         speed_at = _mesh_motion_curve(layer.get("velocityOverLife"), 1, 1)
         speed = _mesh_motion_curve(layer.get("velocity"), 1, 0)
@@ -1253,12 +1267,17 @@ def _nested_point_sprites(layer, emitter, transform, position, scale, duration, 
         if "colorRandom" in child and "colorOverLife" not in child:
             tint = {**child, "colorOverLife": child["colorRandom"]}
         children.append((tint, tex, frames))
-    basis = transform[:3, :3] / scale
     axis = np.array(rotation[:3])
     rng = random.Random(0)
-    step = 1 / 60
-    for i in range(count):
-        birth = start + (i + 1) / rate
+    for birth in births:
+        origin, basis = position, transform[:3, :3] / scale
+        if socket_pose is not None:
+            pose = socket_pose(offset + birth)
+            sampled_scale = _uniform_scale(pose)
+            if sampled_scale is None or not math.isclose(sampled_scale, scale, rel_tol=1e-6, abs_tol=1e-6):
+                complete = False
+                continue
+            origin, basis = pose[:3, 3], pose[:3, :3] / sampled_scale
         theta = math.radians(cone) * 0.5 * rng.random()
         phi = math.tau * rng.random()
         emit = np.array([math.cos(phi) * math.sin(theta), math.sin(phi) * math.sin(theta), math.cos(theta)])
@@ -1284,7 +1303,7 @@ def _nested_point_sprites(layer, emitter, transform, position, scale, duration, 
                             velocity[2] -= power[0]
             keys.append(motion.tolist())
         for child, texture, frames in children:
-            entry = _sprite_entry(child, inner, position, None, texture, frames, duration, offset + birth, scale,
+            entry = _sprite_entry(child, inner, origin, None, texture, frames, duration, offset + birth, scale,
                                   native_life=True)
             # Child groups using independent births or waiting for a parent's death
             # need their own timeline. This path supports one inherited sprite.
@@ -1293,7 +1312,7 @@ def _nested_point_sprites(layer, emitter, transform, position, scale, duration, 
                 continue
             entry["size"] = [x * y for x, y in zip(entry["size"], size_factor[:2], strict=True)]
             entry["follow"] = {"step": step, "keys": keys}
-            entry["sortOrigin"] = position.tolist()
+            entry["sortOrigin"] = origin.tolist()
             rows.append(entry)
     return rows, complete
 
@@ -1481,9 +1500,61 @@ def _particle_joint_bindings(scene: dict, joints_by_entity: dict[int, dict[str, 
     return bindings
 
 
+def _finite_spawn_windows(entry: dict) -> list[dict]:
+    """Give overlapping finite bursts independent particle lifetimes."""
+    window, repeats = entry.get("spawnWindow"), entry.get("repeatCount")
+    if window is None or repeats is None or entry.get("prewarm"):
+        return [entry]
+    period = entry["duration"]
+    last_death = window[1] + entry["life"] + entry["lifeVariation"]
+    if last_death <= period:
+        return [entry]
+    # Reuse a burst track only once all its live particles have expired.
+    # Interleaving the tracks keeps the original cadence across the effect.
+    tracks = min(repeats, math.ceil(last_death / period))
+    duration = last_death if tracks == repeats else tracks * period
+    return [{**entry, "duration": duration, "offset": entry["offset"] + i * period,
+             "repeatCount": (repeats - i + tracks - 1) // tracks}
+            for i in range(tracks)]
+
+
+def _socket_rate_windows(entry, socket_pose, emitter_matrix, scale):
+    """Bake object-space pose deltas for the explicit births of a finite rate layer."""
+    window = entry.get("spawnWindow") or entry.get("birthWindow")
+    repeats = entry.get("repeatCount")
+    if window is None or repeats is None or entry.get("prewarm") or entry.get("countVariation") or entry.get("simpleForce"):
+        return []
+    start, end = window
+    count = math.floor((end - start) * entry["count"])
+    if not 0 < count <= 8192:  # The rate renderer's per-emitter instance budget.
+        return []
+    period = entry["duration"]
+    duration = max(period, end + entry["life"] + entry["lifeVariation"])
+    original_axes = emitter_matrix[:3, :3] / scale
+    rows = []
+    for cycle in range(repeats):
+        offset = entry["offset"] + cycle * period
+        poses = []
+        for i in range(count):
+            pose = socket_pose(offset + start + (i + 1) / entry["count"])
+            sampled_scale = _uniform_scale(pose)
+            if sampled_scale is None or not math.isclose(sampled_scale, scale, rel_tol=1e-6, abs_tol=1e-6):
+                return []
+            rotation = _matrix_quat(pose[:3, :3] / sampled_scale @ original_axes.T)
+            if rotation is None:
+                return []
+            poses.append([*(pose[:3, 3] - entry["position"]).tolist(), *rotation])
+        row = {**entry, "spawnWindow": window, "duration": duration, "offset": offset, "repeatCount": 1,
+               "socketBirthPoses": poses}
+        row.pop("birthWindow", None)
+        rows.append(row)
+    return rows
+
+
 def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                                 *, initial_transform=None, track_pose=False, effect_starts=None,
-                                allow_legacy_approximation=False,
+                                allow_legacy_approximation=False, static_preview=False,
+                                motion_starts=None,
                                 joint_nodes: dict[int, dict[str, int]] | None = None,
                                 mesh_entries: list[dict] | None = None,
                                 branch_nodes: dict[int, int] | None = None,
@@ -1501,8 +1572,11 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
     stats = Counter()
     atlas_cache: dict[str, tuple[int, list[list[float]]] | None] = {}
     preview_starts = (_preview_particle_starts(scene) or None) if effect_starts is None else effect_starts
-    relaxed = preview_starts is None or allow_legacy_approximation
+    # Static skin previews keep their existing layer support when supplied
+    # with an explicit schedule for scene Added.
+    relaxed = preview_starts is None or static_preview or allow_legacy_approximation
     bindings = _particle_joint_bindings(scene, joint_nodes) if joint_nodes is not None else {}
+    sockets = particle_socket_poses(scene, source, motion_starts, initial_transform)
     geometry = None
     mesh_cache = {}
     geometry_path = source.with_name(source.name.replace(".sc2.dvpl", ".scg.dvpl"))
@@ -1577,12 +1651,15 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                     or any(a > b for a, b in zip(lod, lod[1:]))):
                 stats["unsupported_sprite_lod"] += 1
                 continue
+        effect_transform = m
         for instance in effect.get("pe.emitters", []):
             emitter = _emitter(emitters, instance)
             if not emitter:
                 stats["skipped_emitter"] += 1
                 continue
             rotation = instance.get("emitter.rotation")
+            rotated = None
+            m = effect_transform
             if rotation not in (None, [0.0, 0.0, 0.0, 1.0]):
                 rotated = compose_static(None, {"tc.localRotation": rotation})
                 if rotated is None:
@@ -1596,6 +1673,17 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                 continue
             spawn_offset = np.asarray(local, dtype=np.float64)
             position = m[:3, 3] if joint is not None else m[:3, 3] + m[:3, :3] @ spawn_offset
+            socket_bound = id(entity) in sockets
+            socket = sockets.get(id(entity))
+
+            def emitter_pose(at):
+                pose = socket(at)
+                if rotated is not None:
+                    pose = pose @ rotated
+                pose = pose.copy()
+                pose[:3, 3] += pose[:3, :3] @ spawn_offset
+                return pose
+
             offset = preview.delay if preview is not None else preview_delay
             for layer in emitter.get("layers", []):
                 if layer.get("isDisabled") is True:
@@ -1648,12 +1736,21 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                     nested_rows, complete = [], False
                     if joint is None and anchor is None and not start_from:
                         delay = preview.delay if preview is not None else preview_delay
-                        nested_rows, complete = _nested_point_sprites(
-                            layer, emitter, m, position, scale, duration, delay, read_atlas)
+                        if not socket_bound:
+                            nested_rows, complete = _nested_point_sprites(
+                                layer, emitter, m, position, scale, duration, delay, read_atlas)
+                        elif socket is not None and repeats is not None:
+                            complete = True
+                            for cycle in range(repeats):
+                                rows, full = _nested_point_sprites(
+                                    layer, emitter, m, position, scale, duration, delay + cycle * duration,
+                                    read_atlas, socket_pose=emitter_pose)
+                                nested_rows.extend(rows)
+                                complete &= full
                     for row in nested_rows:
-                        row["playOnce"] = bool(preview and preview.once)
+                        row["playOnce"] = socket_bound or bool(preview and preview.once)
                         if repeats is not None:
-                            row["repeatCount"] = repeats
+                            row["repeatCount"] = 1 if socket_bound else repeats
                         if lod is not None:
                             row["lod"] = {"distances": lod, "active": active}
                         if row.get("randomFrameOnStart"):
@@ -2027,6 +2124,13 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                             else:
                                 clone["orientation"] = bit
                             outputs.append(clone)
+                if socket_bound:
+                    outputs = ([burst for output in outputs for burst in _socket_rate_windows(output, emitter_pose, m, scale)]
+                               if socket is not None and joint is None else [])
+                    if not outputs:
+                        stats["unsupported_particle_socket"] += 1
+                else:
+                    outputs = [burst for output in outputs for burst in _finite_spawn_windows(output)]
                 if joint is None:
                     if extras is None:
                         entries.extend(outputs)

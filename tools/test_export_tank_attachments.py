@@ -17,11 +17,14 @@ from export_attachment_flow import material_track
 from export_attachment_motion import add_attachment_animation
 from attachment_preview_actions import (Action, apply_attachment_preview, attachment_actions,
                                         preview_events, preview_states, unmapped_action_targets)
-from export_attachment_particles import (EffectStart, _alpha_segments, _emitted_direction, _fuse_blend_edges,
+from attachment_particle_sockets import particle_socket_poses
+from export_attachment_particles import (EffectStart, _alpha_segments, _emitted_direction, _finite_spawn_windows,
+                                         _fuse_blend_edges, _nested_point_sprites,
                                          _preview_particle_starts, _mesh_particle_entry, _moving_mesh_entries,
                                          _relaxed_layer, _sample_mesh_birth_scalar, _soft_depth_slope, _sprite_entry,
                                          _styled_mesh_material, export_attachment_particles)
-from export_tank_attachments import TESLA_PREVIEW_EVENTS, collect_slots, tesla_preview
+from export_tank_attachments import TESLA_PREVIEW_EVENTS, collect_slots, export_attachment_part, tesla_preview
+from export_tank_camouflage import export_preset
 from export_tank_glb import Glb, Image, TexStore, decode_dds, export_visual, imagecodecs, matrix_trs
 
 
@@ -43,6 +46,65 @@ def _native_basis(angle_z: float) -> np.ndarray:
 
 
 class AttachmentSlotsTests(unittest.TestCase):
+    def test_projectile_birth_uses_authored_socket_binding_and_animated_joint(self):
+        effect = {"name": "flash", "components": {"0": {"comp.typename": "ParticleEffectComponent"},
+                  "1": {"comp.typename": "TransformComponent", "tc.localTranslation": [1, 0, 0]}}}
+        socket = {"name": "socket", "#hierarchy": [effect], "components": {
+            "0": {"comp.typename": "TransformComponent", "tc.localTranslation": [50, 0, 0]},
+        }}
+        owner = {"name": "turret", "#hierarchy": [socket], "components": {
+            "0": {"comp.typename": "SkeletonJointBindingComponent",
+                  "map": {"0": {"entityUid": "socket", "jointUid": "barrel"}}},
+            "1": {"comp.typename": "SkeletonComponent", "joints": {"0": {
+                "joint.uid": "barrel", "joint.bindPose": np.eye(4).tolist(), "joint.parentIndex": 0xffffff,
+            }}},
+            "2": {"comp.typename": "MotionComponent", "motion.filepath": "barrel.anim"},
+        }}
+        rotation = {"target": "rotation", "times": np.array([0., 1.]),
+                    "values": np.array([[0., 0., 0., 1.], [0., 0., 1., 0.]])}
+        clip = (1., [{"uid": "barrel", "channels": [rotation]}])
+        with patch("attachment_particle_sockets.read_attachment_clip", return_value=clip):
+            sample = particle_socket_poses({"#hierarchy": [owner]}, Path("part.sc2.dvpl"),
+                                          {id(owner): [{"at": 2., "repeats": 1}]}, None)[id(effect)]
+        np.testing.assert_allclose(sample(1.)[:3, 3], [1, 0, 0])
+        np.testing.assert_allclose(sample(2.5)[:3, 3], [0, 1, 0], atol=1e-8)
+        np.testing.assert_allclose(sample(2.5)[:3, :3] @ [1, 0, 0], [0, 1, 0], atol=1e-8)
+        np.testing.assert_allclose(sample(3.)[:3, :3] @ [1, 0, 0], [-1, 0, 0], atol=1e-8)
+
+    def test_single_nested_parent_uses_first_update_instead_of_rate(self):
+        emitter = {"type": 0, "emissionVector": [0, 1, 0]}
+        quad = {"layerType": "particles", "isSingle": True, "inheritPosition": True,
+                "particleOrientation": 1, "blending": 3, "life": 1., "startTime": 0.,
+                "endTime": .1, "size3d": [1., 1., 1.], "spritePath": "glow"}
+        layer = {"isSingle": True, "startTime": 0., "endTime": .1, "number": 2.5,
+                 "life": 1., "velocity": 40., "innerEmitter": {"type": 0, "layers": [quad]}}
+
+        def rows(parent_layer):
+            return _nested_point_sprites(parent_layer, emitter, np.eye(4), np.zeros(3), 1., 1., 2.,
+                                         lambda path: (0, [[0., 0., 1., 1.]]))
+
+        rendered, complete = rows(layer)
+        self.assertTrue(complete)
+        entry, = rendered
+        self.assertAlmostEqual(entry["offset"], 2 + 1 / 60)
+        np.testing.assert_allclose(entry["follow"]["keys"][-1], [0, 40, 0], atol=1e-10)
+        self.assertEqual(rows({**layer, "isSingle": False}), ([], False))
+
+    def test_finite_bursts_keep_existing_particles_through_the_next_burst(self):
+        rate = {"spawnWindow": [0., .2], "duration": .2, "offset": 2., "repeatCount": 6,
+                "life": 1., "lifeVariation": .3}
+        bursts = _finite_spawn_windows(rate)
+        np.testing.assert_allclose([row["offset"] for row in bursts], [2., 2.2, 2.4, 2.6, 2.8, 3.])
+        self.assertTrue(all(row["spawnWindow"] == [0., .2] and row["repeatCount"] == 1
+                            and row["duration"] == 1.5 for row in bursts))
+        short = {**rate, "duration": 2.}
+        self.assertEqual(_finite_spawn_windows(short), [short])
+        long = _finite_spawn_windows({**rate, "repeatCount": 12})
+        self.assertEqual(len(long), 8)
+        self.assertTrue(all(row["duration"] == 1.6 for row in long))
+        births = sorted(row["offset"] + i * row["duration"] for row in long for i in range(row["repeatCount"]))
+        np.testing.assert_allclose(births, 2 + np.arange(12) * .2)
+
     def test_mesh_birth_random_segment_interpolates_center_and_width(self):
         curve = [2, [[3, 2., 0.2, 1., 3.], [1, 6., 0.6]]]
         rng = random.Random(10)
@@ -572,6 +634,105 @@ class AttachmentSlotsTests(unittest.TestCase):
         }}}]}
         self.assertEqual(attachment_actions(scene, report_unsupported=True), ([], {"OnShoot"}))
         self.assertEqual(attachment_actions(scene), ([], set()))
+
+    def test_static_camouflage_replays_added_particle_start(self):
+        scene = {"#dataNodes": [{"configArchive_0": {"configName": "Skin_01"}}], "#hierarchy": [{
+            "name": "effect", "components": {
+                "0": {"comp.typename": "ActionComponent", "0": {
+                    "act.type": 1, "act.event": 1, "act.entityName": "*** Self ***",
+                    "act.delay": 0.5, "act.stopAfterNRepeats": 1}},
+                "1": {"comp.typename": "ParticleEffectComponent"},
+            },
+        }]}
+
+        def collect(scene, source, glb, root, *, effect_starts, **kwargs):
+            effect, = scene["#hierarchy"]
+            self.assertEqual(effect_starts, {id(effect): EffectStart(0.5, True, 1)})
+            return [], [], {}
+
+        with (tempfile.TemporaryDirectory() as directory,
+              patch("export_tank_camouflage.export_visual",
+                    side_effect=lambda source, glb, *_args, **_kwargs: ([glb.node("body")], {}, None)),
+              patch("export_attachment_particles.export_attachment_particles", side_effect=collect) as effects):
+            root = Path(directory)
+            result = export_preset(root, root, root / "tank.sc2.dvpl", scene, {"preset": "Skin_01"}, {})
+        effects.assert_called_once()
+        self.assertNotIn("previewStates", result)
+        self.assertFalse(result["partial"])
+
+    def test_part_marks_an_unsupported_named_event_without_advertising_it(self):
+        scene = {"#hierarchy": [{"name": "root", "components": {"0": {
+            "comp.typename": "ActionComponent",
+            "0": {"act.type": 13, "act.event": 2, "act.userEventId": "OnShoot"},
+        }}}]}
+        with (tempfile.TemporaryDirectory() as directory,
+              patch("export_tank_attachments.scene_at", return_value=scene),
+              patch("export_tank_attachments.export_visual",
+                    side_effect=lambda source, glb, *_args, **_kwargs: ([glb.node("part")], {}, None))):
+            root = Path(directory)
+            (root / "parts").mkdir()
+            (root / "part.scg.dvpl").touch()
+            result = export_attachment_part(root, root, "~res:/part.sc2")
+        self.assertNotIn("states", result)
+        self.assertTrue(result["partial"])
+
+    def test_scenario_motion_activates_particles_and_returns_to_idle_at_sequence_finish(self):
+        def function(function_name, **defaults):
+            return {"type": "ScenarioFunctionNode", "node": {
+                "scenarioFunctionNode.className": "Entity", "scenarioFunctionNode.functionName": function_name,
+                "defaults": {key: {"any.type": "String" if isinstance(value, str) else "int64",
+                                    "any.value": value} for key, value in defaults.items()},
+            }}
+
+        nodes = {
+            "event": {"type": "ScenarioEventNode", "node": {"ScenarioEventNode.eventName": "Custom",
+                      "defaults": {"Event Name": {"any.type": "String", "any.value": "KillEnemy"}}}},
+            "current": {"type": "ScenarioSceneInfoNode", "node": {
+                "scenarioSceneInfoNode.infoKind": "GetCurrentEntity"}},
+            "activate": function("ActivateState", state=1),
+            "find": function("FindChildByName", name="celebrate"),
+            "motion": function("StartAnimation", repeats=1),
+        }
+
+        def connect(left, left_pin, right, right_pin):
+            for entry, pin, target, outgoing in ((left, left_pin, right, right_pin), (right, right_pin, left, left_pin)):
+                links = nodes[entry].setdefault("connections", {})
+                links[str(len(links))] = {"pinIn": pin, "pinOut": outgoing, "target": target}
+
+        connect("event", "event", "activate", "exec")
+        connect("current", "entity", "activate", "entity")
+        connect("activate", "exit", "motion", "exec")
+        connect("current", "entity", "find", "entity")
+        connect("find", "result", "motion", "entity")
+
+        switch = {"comp.typename": "StateSwitcherComponent", "ssc.activeState": 0, "ssc.statesCount": 2,
+                  "ssc.state0": "idle", "ssc.state1": "celebrate"}
+        effect = {"name": "fireworks", "components": {"0": {"comp.typename": "ParticleEffectComponent"}}}
+        animation = {"name": "celebrate", "components": {
+            "0": {"comp.typename": "MotionComponent", "motion.filepath": "celebrate.anim"},
+            "1": {"comp.typename": "ActionComponent", "0": {
+                "act.type": 9, "act.event": 8, "act.entityName": "root", "act.delay": 0,
+                "act.switchIndex": 0, "act.stopAfterNRepeats": -1}},
+        }, "#hierarchy": [effect]}
+        scene = {"#sceneComponents": {"0": {"ssc.scripts": {"script": {"nodes": nodes}}}},
+                 "#hierarchy": [{"name": "root", "components": {
+                     "0": switch, "1": {"comp.typename": "ScenarioComponent", "scenario.scriptId": "script"},
+                     "2": {"comp.typename": "ActionComponent", "0": {
+                         "act.type": 1, "act.event": 11, "act.stateActivated": 1, "act.delay": 0.5,
+                         "act.entityName": "celebrate->fireworks", "act.stopAfterNRepeats": 1}},
+                 }, "#hierarchy": [{"name": "idle"}, animation]}]}
+        self.assertEqual(preview_states(scene), ("garage", "battle", "kill"))
+        actions, pending = attachment_actions(scene, report_unsupported=True)
+        self.assertFalse(pending)
+        self.assertEqual(apply_attachment_preview(scene, actions, ())[0], {id(effect): None})
+        timelines, motion = {}, {}
+        with patch("export_attachment_motion.read_attachment_clip", return_value=(2., [])):
+            starts, partial = apply_attachment_preview(scene, actions, ("KillEnemy",), motion_starts=motion,
+                                                       switch_timelines=timelines, source=Path("root.sc2.dvpl"))
+        self.assertFalse(partial)
+        self.assertEqual(starts, {id(effect): EffectStart(0.5, True, 1)})
+        self.assertEqual(motion, {id(animation): [{"at": 0, "repeats": 1}]})
+        self.assertEqual(timelines, {id(switch): [(0., 1), (2., 0)]})
 
     def test_switch_action_alias_uses_the_existing_trigger_and_target_rules(self):
         switch = {"comp.typename": "StateSwitcherComponent", "ssc.activeState": 0,
