@@ -1,5 +1,11 @@
 # 数据面清单：运行所需数据总账（来源 · 可替代性 · 完成度）
 
+## 新候选包完整性
+
+正式版、超测与 SmartDLC 使用同一套[导出与发布流程](asset-publishing.md)。全量从客户端 ZIP 的完整 Data 清单复核源文件，按候选包的 `tanks.pb` 重建车辆表，运行模型、涂装、挂件、车库及缩略图、UI、地图基地和回放特效导出。研究、音频、地图场景等由上游基础包提供。增量必须使用 apply 阶段固定的计划。新包的 `asset_release.py stamp` 强制检查收尾记录、必需分节、查看器 inventory、版本、关键引用及逐件 SHA-256。直接刷新 manifest 无法补齐缺件，也不能替代收尾。旧 release 的只读验证与回滚保持兼容。
+
+本地 OT12 验证包 `11.4.0.138-r5-20261214-ot12-complete1` 于北京时间 2026-12-14 00:00:37 生成，未上线。客户端 `11.4.0.147_7434309 12.0.0_supertest2 WOTB_Win7` 的 Data 含 49,923 个文件。以同版 lightfix3 为基础包，重导后清单共 19,065 个文件、15,963,896,105 字节，SHA-256 为 `e0958fd5b096f31a26ab9c8e1b66e3f4e59e497772ed539ae4f8eae550fe921c`。覆盖 747 辆车、44 个地图资源键、6 个车库及缩略图、1,147 条涂装登记、56 套挂件、20 个回放特效文件和 2,005 个 UI 文件。节日挂件对应 362 辆车，九个状态仍为部分预览。车辆 5889 有 11 条登记缺少场景挂点，组队车库的 `field_flowers_RM` 使用已记录的 BC1 回退。同步 UI 时先清理失效拼写，再安装源路径，并逐组校验文件名与摘要，避免 Windows 上大小写变更造成丢件。
+
 > 逐项回答运行期每份数据的**目前来源**、**是否存在可替代来源**、**替代完成度**；另附分发渠道、包内布局、跨领域接线护栏与本地提取工具索引。
 >
 > 替代完成度刻度：`✅ 已接线`（本机解包即现役来源）· `🟢 数据就绪未接线` · `🟡 有缺口` · `⚪ 阻塞`（需决策）· `➖ 无需替代`。
@@ -71,7 +77,7 @@
 | `data/tank_mechanics.json`（包 `data/tankMechanics.json`；`tank/{id}.json` 顶层 `mechanics`） | 客户端 `Parameters` 的 `mechanics:` + `TankMechanics/*` 三语文案（Strings ∪ 运行时覆盖层，`export_tank_mechanics.py`） | 不适用 | ✅ 已接线并发布 | **187 辆 / 15 种机制**（三语）；TrayShell **6 辆**（APCR 4 段 `50/120/200/720 × 1.4/1.2/1.0/0.8`）；Rust 只挂顶层、无机制省略；契约见 [game-data-sources.md](game-data-sources.md) §2.10 |
 | 数据版本差异计划 / 增量应用 | `plan_data_version.py` v2（`--strict` fail-closed）+ `apply_data_version.py`（`pack_incremental` + `data_version_handlers`） | 不适用 | ✅ 差异驱动 | 车辆资产逐项、core 整表只覆盖变化字节、地图 2D/变体整表；`data_version.json` 记录 `base/new`、`source_plan_sha256`、`changed_planes` 与 `pins`（[game-data-sources.md](game-data-sources.md) §5.1b） |
 | 解包底座（DVPL/DAVA、DLC `packs/`） | 本机自产（Rust `dvpl.rs` + Python `tools/wotbtools/`，fail-closed 对齐） | 不适用 | ✅ 100/100 | 硬前提：本机客户端 `Data/`（同版本 SmartDLC 才叠 `packs/`，见 [game-data-sources.md](game-data-sources.md) §5.3–5.4） |
-| 11.22 tier XI 预览包（超测通道 `11.4.0.138-r5`） | 公开 CDN `WotBlitz_11.4.0.138_t11r3.zip`（9 辆 XI）+ 11.21 基线 | 不适用 | ✅ 已上线（`t11r3-20261125-ui3`） | **747 辆 / 6,244 件 / 4,535.2 MB**（含 34 条 UI）；科技树 312 节点 / 0 pending / 318 边，弹种 2111，4 项新机制；8 张黄鸭封面按审定图覆盖（[覆盖清单](../data/tank_image_overrides/manifest.json)），详见 [game-data-sources.md](game-data-sources.md) §2.7 |
+| 11.22 tier XI 预览包（超测通道 `11.4.0.138-r5`） | 公开 CDN `WotBlitz_11.4.0.138_t11r3.zip`（9 辆 XI）+ 11.21 基线 | 不适用 | ✅ 已上线（`11.4.0.138-r5-20261211-modelparts1`） | **747 辆 / 6,244 件 / 4,534.6 MB**（含 34 条 UI）；科技树 312 节点 / 0 pending / 318 边，弹种 2111，4 项新机制；8 张黄鸭封面按审定图覆盖（[覆盖清单](../data/tank_image_overrides/manifest.json)），详见 [game-data-sources.md](game-data-sources.md) §2.7 |
 | 炮声资产（包 `sound/wpn/`） | 客户端 WwiseSound `SoundbanksInfo.json` + `weapon{,_basic}.pck`（AKPK `.wem` → `vgmstream-cli` → OGG） | 不适用 | ✅ 已发布 | **77 件**（75 OGG ≈ 3.8 MB + `index.json` + `gun_class.json`，736 车 / 1553 炮，7 类 × 3 层，500 m 衰减）；数据链见 [game-data-sources.md](game-data-sources.md) §2.8 |
 
 引擎产物（WASM Release，`wotb-replay-wasm-*.zip`）构建自 `crates/replay-core|wasm`，**不含任何 pb**；上表三张注入表（`tankNamesJson` / `limitsJson` / `shellsJson`）是消费方的间接数据面。俯仰解码有效极限 = `limitsJson` 基础值 + 同 eid 的 122 改进型垂直稳定器加成（+4°仰/+3°俯，Type5 `0B` 配件串），不改 `tank/{id}.json`。
@@ -91,16 +97,20 @@
 
 ### 2.1 Alibaba asset origin（数据面主力）
 
-生产目录由[公开版本目录](https://assets.wotbtools.com/versions.json)提供。下表记录 2026-12-09 的正式包及当前补件覆盖。导出、校验、发布和回滚见[统一手册](asset-publishing.md)。
+生产目录由[公开版本目录](https://assets.wotbtools.com/versions.json)提供。下表记录 2026-12-11 的生产包及补件覆盖。导出、校验、发布和回滚见[统一手册](asset-publishing.md)。
+
+TX1 的 `https://wotbtools.com/cloud` 已使用同一快照索引分流。阿里提供 `.json` 和 `.pb`，清华云盘提供模型、地图场景等其余文件并保留完整版本副本。默认生产域仍提供完整发布包。 [云盘分流发布流程](asset-publishing.md#4-清华云盘独立资产入口)
 
 | Dataset | Release | 车辆 / 文件 | 覆盖摘要 |
 | --- | --- | ---: | --- |
-| `11.22.0`（默认） | `11.22.0-20261209-equalizer1` | 742 / 18,459 | 742 断带 + 7 组 UI（1,689 件）+ 740/742 [涂装相位](game-data-sources.md#涂装相位phasejson)（`19217`/`20497` 保持 404 fail-closed）；基础客户端 native-flow 涂装重导（7,934 件 runtime / 441 静态预览，9.216 GB）+ 涂装固定 isLong 精灵定向修复（8 GLB；BZT-70 光带水平）+ 射击域 `gun-effects/`（20 件）+ 36 个全量场景 GLB（917,882,524 B；24 精灵 / 1,466 速率粒子 / 8 网格粒子 / 262 场景动画，其中 215 条内联 `AnimationComponent`）；删除 42 个旧拍卖批次重复涂装文件；digest `sha256:db48f9e0…` / delta 649；Equalizer sidecar 647 行 + tank/cache 内嵌五系数 |
-| `11.22.0_1` | `11.22.0_1-20261209-equalizer1` | 742 / 18,467 | SmartDLC 7418925/7420271（19537 重导 + `ny_2027` 车库 + 742 断带）；native-flow 涂装 r3（7,939 件 runtime，421 GLB 含 64 状态网格粒子/原生流图、flow/噪声精灵与定时可见性）+ 涂装固定 isLong 精灵定向修复（8 GLB）+ `gun-effects/`（20 件）+ 同批 36 个场景 GLB（917,882,524 B；262 场景动画）；删除 42 个旧重复涂装文件；digest `sha256:e58443cb…` / delta 649；Equalizer sidecar 647 行 + tank/cache 内嵌五系数 |
-| `11.22.0_2` | `11.22.0_2-20261209-equalizer1` | 742 / 18,466 | SmartDLC 7425021/7425023；叠加与 `_1` 同字节的 native-flow 涂装 r3（7,939 件 runtime）+ 涂装固定 isLong 精灵定向修复（8 GLB）+ `gun-effects/`（20 件）+ 同批 36 个场景 GLB（917,882,524 B；262 场景动画），删除 42 个旧重复涂装文件；digest `sha256:94901a81…` / delta 649；Equalizer sidecar 647 行 + tank/cache 内嵌五系数 |
-| `11.21.0_1` | `11.21.0_1-20261209-equalizer1` | 739 / 18,397 | 739 辆断带 + 7 组 UI（1,685 件）+ 739/739 [涂装相位](game-data-sources.md#涂装相位phasejson)全覆盖（`appearance3` 起，9 辆跨版车按 11.21.0_1 模型生成、19537 复用 11.22.0 验证行）；目录名同批回填（`standard2`）；digest `sha256:453f4382…` / delta 646；Equalizer sidecar 644 行 + tank/cache 内嵌五系数 |
-| `11.21.0` | `11.21.0-20261209-equalizer1` | 738 / 8,572 | Steam depot `444202 / 7369903689024228557` 核验 737 辆断带与 7 组 UI（缺 `It115_Rinoceronte.sc2.dvpl`，SHA-1 `57ecd53c56640edf2d61d710b1e5f62e550b4a16`）；无外观目录；digest `sha256:167485e5…` / delta 645；Equalizer sidecar 644 行 + tank/cache 内嵌五系数 |
-| `11.4.0.138-r5`（超测） | `t11r3-20261125-ui3` | 747 / 6,244 | 11.21 基线 + 9 辆 XI，34 张目录 UI，显式选择（旧路径 `/v/11.4.0.130/`、`/v/11.4.0.138/` 指向同 ID） |
+| `11.22.0`（默认） | `11.22.0-20261211-modelparts1` | 742 / 18,459 | 742 断带 + 7 组 UI（1,689 件）+ 740/742 [涂装相位](game-data-sources.md#涂装相位phasejson)（`19217`/`20497` 保持 404 fail-closed）；基础客户端 native-flow 涂装重导（7,934 件 runtime / 441 静态预览，9.216 GB）+ 涂装固定 isLong 精灵定向修复（8 GLB；BZT-70 光带水平）+ 射击域 `gun-effects/`（20 件）+ 36 个全量场景 GLB（917,882,524 B；24 精灵 / 1,466 速率粒子 / 8 网格粒子 / 262 场景动画，其中 215 条内联 `AnimationComponent`）；删除 42 个旧拍卖批次重复涂装文件；digest `sha256:04273b7c…` / delta 742；Equalizer sidecar 647 行 + tank/cache 内嵌五系数 |
+| `11.22.0_1` | `11.22.0_1-20261211-modelparts1` | 742 / 18,467 | SmartDLC 7418925/7420271（19537 重导 + `ny_2027` 车库 + 742 断带）；native-flow 涂装 r3（7,939 件 runtime，421 GLB 含 64 状态网格粒子/原生流图、flow/噪声精灵与定时可见性）+ 涂装固定 isLong 精灵定向修复（8 GLB）+ `gun-effects/`（20 件）+ 同批 36 个场景 GLB（917,882,524 B；262 场景动画）；删除 42 个旧重复涂装文件；digest `sha256:284e0e2a…` / delta 742；Equalizer sidecar 647 行 + tank/cache 内嵌五系数 |
+| `11.22.0_2` | `11.22.0_2-20261211-modelparts1` | 742 / 18,466 | SmartDLC 7425021/7425023；叠加与 `_1` 同字节的 native-flow 涂装 r3（7,939 件 runtime）+ 涂装固定 isLong 精灵定向修复（8 GLB）+ `gun-effects/`（20 件）+ 同批 36 个场景 GLB（917,882,524 B；262 场景动画），删除 42 个旧重复涂装文件；digest `sha256:5cb5380d…` / delta 742；Equalizer sidecar 647 行 + tank/cache 内嵌五系数 |
+| `11.21.0_1` | `11.21.0_1-20261211-modelparts1` | 739 / 18,396 | 739 辆断带 + 7 组 UI（1,685 件）+ 739/739 [涂装相位](game-data-sources.md#涂装相位phasejson)全覆盖（`appearance3` 起，9 辆跨版车按 11.21.0_1 模型生成、19537 复用 11.22.0 验证行）；目录名同批回填（`standard2`）；digest `sha256:1dbd2dec…` / delta 739；Equalizer sidecar 644 行 + tank/cache 内嵌五系数 |
+| `11.21.0` | `11.21.0-20261211-modelparts1` | 738 / 8,572 | Steam depot `444202 / 7369903689024228557` 核验 737 辆断带与 7 组 UI（缺 `It115_Rinoceronte.sc2.dvpl`，SHA-1 `57ecd53c56640edf2d61d710b1e5f62e550b4a16`）；无外观目录；digest `sha256:a5f03e50…` / delta 738；Equalizer sidecar 644 行 + tank/cache 内嵌五系数 |
+| `11.4.0.138-r5`（超测） | `11.4.0.138-r5-20261211-modelparts1` | 747 / 6,244 | 11.21 基线 + 9 辆 XI，34 张目录 UI，显式选择（旧路径 `/v/11.4.0.130/`、`/v/11.4.0.138/` 指向同 ID） / digest `sha256:3d4a97a0…` / delta 748 |
+
+6 套数据集的 `modelparts1` 更新了 4,451 个文件，覆盖 9,364 套模块配置。变更为 `tank/{id}.json` 的视觉和碰撞节点映射，以及超测通道的 `data/models.pb`。源站对 88,604 个文件重算 SHA-256，公网逐一回读了 4,451 个变更文件。旧 release 保留供回滚。
 
 - **2026-12-07 `native-flow1` 现役发布要点**：三个 11.22 dataset 同步合入涂装原生动画流/粒子（基础端 `camouflage-11220-native-flow-full-r1` 19,969 件 / runtime 7,933 件；`_1`/`_2` 复用 `camouflage-11220_1-native-flow-full-r3` 19,997 件 / 421 GLB / 398 预览状态中 64 个含网格粒子 234 行含 82 行原生流图、14 状态含 flow 精灵 72 行、14 状态含噪声精灵 503 行、`partial` 306，runtime 7,938 件）、射击域 `gun-effects/` 20 件（`index.json` + 19 个 GLB，49,438,509 字节；738 车 1,557 炮塔/炮配置、1,667 炮口、709 车 1,345 条后坐、105 条粒子层）与 24 个新地图场景 `map/*/scenery.glb`（708,799,260 字节，覆盖诺曼底/矿山/荒原/荷兰动作、残骸切换、动态雾、嵌套与网格流图粒子；前序 `11.22.0-20261205-shot-effects1` 与 `11.22.0-20261206-map-shot-effects1`（18,500 件 / 15,705,414,943 字节）均已并入本版，旧 release 保留回滚）。挂件单 GLB `{scene}` 版仍待查看器支持合入后再发，线上维持 `{file}` 契约。三包 full verify PASS，公网 Carro 45 t 涂装、camo index、gun index、旧 19537 同尺寸 `model.json` 与地图场景抽样回读一致，`deploy/assets/verify.sh` PASS。Caddy 对 `.json` 启用 `zstd gzip`（涂装+挂件目录索引 25.8 MB → ~1.5 MB），二进制不压缩，Range/ETag/CORS 经 `verify-origin.sh` 复核 PASS。[涂装导出契约](tank-camouflage-client-re.md#涂装预设的状态动画) · [射击与地图动效契约](game-data-sources.md#回放坦克射击和炮管后坐) · [差异报告](replay-effects-diff-11.22.0.md)
 - **2026-12-09 `equalizer1` 现役发布要点**：五个数据版本同步发布 Equalizer sidecar 与内嵌五系数：`11.22.0-20261209-equalizer1`（742 辆 / 18,459 文件 / 647 行，digest `sha256:db48f9e0…`）、`11.22.0_1-…`（18,467 / 647）、`11.22.0_2-…`（18,466 / 647）、`11.21.0-…`（738 辆 / 8,572 / 644，`sha256:167485e5…`）、`11.21.0_1-…`（739 辆 / 18,397 / 644，`sha256:453f4382…`）。五包 host `verify --full` PASS；`/v/<dataset>/data/equalizer.json` 回读 sha256 与 `data/equalizer/<dataset>.json` 逐字节一致（T-34 = 2.7/2.01/1.7/1.96/2.12；X 级 Type 5 无行）。`11.4.0.138-r5` 无 CSV 表，保持不可用，版本比较显示 incomparable。发布后回读必须带 cache-busting 或直连 origin（CDN `max-age=300` 会返回旧 manifest/旧文件；本次 _1 首轮 stamp 因此 fail-closed）。
@@ -114,8 +124,6 @@
 | `glb/{tank_id}/{model,collision}.glb` | 1,484 | #8（742 辆 × 2；11.21 为 1,476） |
 | `glb/{tank_id}/track_damage.glb` | 742 | 同版 SC2 左右断带节点（候选门禁逐车校验；11.21.0 缺 17793 原版 SC2） |
 | `glb/{tank_id}/phase.json` | 740 | 涂装脉冲相位（11.22 覆盖 740/742，`19217`/`20497` 保持 404 fail-closed；`11.21.0_1` 全覆盖 739/739；见 [涂装相位](game-data-sources.md#涂装相位phasejson)） |
-
-本机 `11.22.0_1` 验收候选已核验 742/742 份相位。三辆沿用旧车模的车辆由匹配的旧客户端输入逐字节重导生成，独立于上表的线上发布统计。
 | `tank/{tank_id}.json` | 742 | #6（由 `tank_data/` 改名；11.21 为 738） |
 | `tank_images/{id}.webp` + `crops.json` | 743 | #9（默认 `@2x` + 展示裁剪框；11.21 为 739） |
 | `game_data/{id}.json` | 742 | #4 / #5（11.21 为 738） |

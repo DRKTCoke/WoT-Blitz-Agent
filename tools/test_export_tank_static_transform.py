@@ -323,8 +323,25 @@ def _has_multi_state_hide_elements(tid: int) -> bool:
     return found
 
 
-def test_integration_unaffected_tank_byte_identical():
-    """未命中静态变换/状态过滤的车必须与现役缓存**逐字节一致**（修正的零副作用保证）。"""
+def _glb_geometry(path):
+    raw = path.read_bytes()
+    json_length = struct.unpack_from("<I", raw, 12)[0]
+    document = json.loads(raw[20:20 + json_length])
+    buffer = memoryview(raw)[28 + json_length:]
+    accessors = []
+    for entry in document["accessors"]:
+        view = document["bufferViews"][entry["bufferView"]]
+        offset = view.get("byteOffset", 0)
+        end = offset + view["byteLength"]
+        accessors.append((entry | {"bufferView": None}, view.get("byteStride"), buffer[offset:end]))
+    meshes = [{**mesh, "primitives": [{k: v for k, v in prim.items() if k != "material"}
+                                     for prim in mesh["primitives"]]} for mesh in document["meshes"]]
+    scene = [document.get(key) for key in ("scene", "scenes", "nodes", "skins", "animations")]
+    return scene, meshes, accessors
+
+
+def test_integration_unaffected_tank_geometry_byte_identical():
+    """未命中静态变换/状态过滤的车型保持场景节点、索引及顶点流。"""
     root = pathlib.Path(__file__).resolve().parent.parent
     cache = root / "data" / "cache" / "models"
     if not cache.is_dir():
@@ -345,7 +362,7 @@ def test_integration_unaffected_tank_byte_identical():
         glb = _export_to_tmp(int(tid), mode="semantic")
         if glb is None:
             print("  (skip: 客户端不在场)"); return
-        assert glb.read_bytes() == ref.read_bytes(), f"{tid} 未被修正触及却变了字节"
+        assert _glb_geometry(glb) == _glb_geometry(ref), f"{tid} 的场景节点或几何数据发生了变化"
         checked += 1
         if checked >= 3:
             break

@@ -17,11 +17,13 @@ def validate_version(index: dict, version: dict, namespace: str = "camouflage") 
     label = index.get("gameVersion")
     tokens = label.split() if isinstance(label, str) else []
     # SmartDLC pins belong to the plan provenance. The client version file and
-    # appearance exporters still report the underlying build string.
+    # appearance exporters still report the underlying build string. Client roots that record
+    # the whole build string as one field (sparse supertest extracts) match it by exact equality.
     source = version.get("client_build") or version.get("new_game_version")
     expected = source.split() if isinstance(source, str) else []
     release = version.get("game_version")
-    if (index.get("schema") != 1 or not isinstance(release, str) or release not in tokens
+    if (index.get("schema") != 1 or not isinstance(release, str)
+        or (release not in tokens and release != label)
         or (expected and tokens[:len(expected)] != expected)):
         raise ValueError(f"{namespace} version {label!r} does not match asset data version {source or release!r}")
 

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
-from functools import cache
 import io
 import json
 import math
@@ -29,6 +28,7 @@ from export_map_glb import (
     iter_entities_recursive, load_payload, read_sc2, read_scg, world_transform,
 )
 from export_map_lighting import sun_direction_from_quaternion
+from forward_material import forward_material
 from export_tank_camouflage import decoded, write_json
 from export_tank_camouflage_media import write_inventory
 from export_tank_glb import _prep_texture, decode_dds as decode_tank_dds, default_game_data, ka_id
@@ -115,43 +115,6 @@ def resource_path(game: Path, directory: Path, reference: str) -> Path:
     if not path.is_relative_to(game):
         raise ValueError(f"Garage resource path leaves client Data: {reference!r}")
     return path
-
-
-@cache
-def ultra_material(game: Path, reference: str) -> dict:
-    # Use the forward shader from the selected quality, even when lower quality
-    # textures and flags remain in the same NMaterial.
-    seen = set()
-    while reference not in seen:
-        seen.add(reference)
-        path = resource_path(game, game, reference)
-        if not path.is_file():
-            path = path.with_suffix(path.suffix + ".dvpl")
-        definition = yaml.safe_load(load_payload(path))
-        if "MaterialTemplate" not in definition:
-            return definition["Material"]
-        variants = definition["MaterialTemplate"]
-        selected = variants.get("ULTRA") or variants.get("ULTRA_HIGH")
-        if not selected:
-            raise ValueError(f"Garage material has no highest-quality variant: {reference!r}")
-        reference = selected
-    raise ValueError(f"Circular garage material template: {reference!r}")
-
-
-def forward_material(game: Path, desc: dict) -> tuple[str, set[str]]:
-    material = ultra_material(game, desc["fxName"])
-    passes = material.get("Passes", {})
-    forward = passes.get("Forward") or {}
-    shader = (forward.get("Shader") or material["Shader"]).rsplit("/", 1)[-1]
-    defines = {name for name, value in (desc.get("flags") or {}).items() if value}
-    presets = material.get("Presets", {})
-    enabled = [presets[name] for name, value in (desc.get("presets") or {}).items()
-               if value and name in presets]
-    for layer in (material, forward, *enabled):
-        defines.update(name for name in layer.get("UniqueDefines", ()) if isinstance(name, str))
-    for layer in (material, forward, *enabled):
-        defines.difference_update(name for name in layer.get("IgnoreDefines", ()) if isinstance(name, str))
-    return shader, defines
 
 
 def garage_lightmap_slot(shader: str, defines: set[str]) -> str | None:

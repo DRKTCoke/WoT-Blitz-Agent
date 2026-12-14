@@ -174,7 +174,15 @@ def _norm_zip_name(name: str) -> str:
     return name
 
 
-def inventory(path: str) -> dict[str, tuple[str, int]]:
+def source_digest(entries: dict) -> str:
+    """Bind every relative path to its SHA-256 for same-snapshot incremental exports."""
+    files = {name: entry["sha256"] for name, entry in entries.items()}
+    if not files or not all(files.values()):
+        raise ValueError("A non-empty materialized client directory is required")
+    return hashlib.sha256(json.dumps(files, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def inventory(path: str) -> dict[str, dict]:
     p = pathlib.Path(path)
     if p.is_dir():
         return digest_dir(p)
@@ -623,6 +631,9 @@ def main() -> None:
                 problems.append(f"output changed without source: {coverage['orphanOutput'][:10]}")
         if problems:
             raise SystemExit("data version plan strict failure:\n  - " + "\n  - ".join(problems))
+        if pathlib.Path(args.new).is_dir() and new:
+            plan["strict_source_sha256"] = source_digest(new)
+            pathlib.Path(args.out).write_text(json.dumps(plan, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
 
 
 if __name__ == "__main__":

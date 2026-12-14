@@ -25,8 +25,8 @@ from export_attachment_effects import AttachmentEffectExport, declared_attachmen
 from export_attachment_motion import (HOLIDAY_MAGIC, add_attachment_animation, add_holiday_magic_motion,
                                         holiday_magic_states)
 from export_attachment_particles import EffectStart, export_attachment_particles
-from attachment_preview_actions import (apply_attachment_preview, attachment_actions,
-                                        preview_events, preview_states)
+from attachment_preview_actions import (PREVIEW_EVENTS, apply_attachment_preview, attachment_actions,
+                                        preview_events, preview_states, unmapped_action_targets)
 from export_tank_camouflage import (
     appearance_for, appearance_locales, appearance_text, declared_path, decoded, eligible,
     load_catalog, order_picker_items, scene_at, visit, write_json,
@@ -171,6 +171,7 @@ def export_attachment_part(root: Path, out: Path, path: str) -> dict:
     direct = not holiday and path != TESLA
     if direct:
         states = preview_states(scene) or (None,)
+    exported_events = {""}.union(*(PREVIEW_EVENTS[state] for state in states if direct and state is not None))
     base_scene = scene
     variants = []
     scenes = []
@@ -186,13 +187,15 @@ def export_attachment_part(root: Path, out: Path, path: str) -> dict:
         switch_timelines = {}
         if direct:
             scene = deepcopy(base_scene)
-            actions, pending = attachment_actions(scene)
+            actions, pending = attachment_actions(scene, report_unsupported=True)
+            events = preview_events(state, actions)
+            action_partial = bool(pending.intersection(("", *events)) or pending.difference(exported_events)
+                                  or unmapped_action_targets(actions))
             if actions:
-                events = preview_events(state, actions)
-                effect_starts, action_partial = apply_attachment_preview(
+                effect_starts, preview_partial = apply_attachment_preview(
                     scene, actions, events, motion_starts=motion_starts, root_hide_times=root_hide_times,
-                    particle_loop_times=particle_loop_times, switch_timelines=switch_timelines)
-                action_partial |= bool(pending.intersection(("", *events)))
+                    particle_loop_times=particle_loop_times, switch_timelines=switch_timelines, source=source)
+                action_partial |= preview_partial
                 for entity, components, _ in visit(scene):
                     timeline = switch_timelines.get(id(components.get("StateSwitcherComponent")))
                     if timeline and any(index < 0 for _, index in timeline):
@@ -227,6 +230,7 @@ def export_attachment_part(root: Path, out: Path, path: str) -> dict:
             motion_data = {**stats, "attachmentSkins": records}
         extras = (add_holiday_magic_motion(glb, scene, source, first_node=first_node) if holiday
                   else add_attachment_animation(glb, source, motion_data, initial_clip_pose=path == EMO_BOX))
+        action_partial |= bool(motion_data.get("attachment_animation_unbound"))
         if root_hide_times:
             extras = {**(extras or {}), "wotbAttachmentHideAt": min(root_hide_times)}
         if particle_loop_times:
@@ -238,6 +242,7 @@ def export_attachment_part(root: Path, out: Path, path: str) -> dict:
         mesh_particles, stripes = [], []
         particles, sprites, particle_stats = export_attachment_particles(
             scene, source, glb, root, effect_starts=effect_starts, joint_nodes=joint_nodes,
+            motion_starts=motion_starts,
             mesh_entries=mesh_particles, allow_legacy_approximation=direct,
             branch_nodes=stats.get("attachmentParticleBranches"), stripe_entries=stripes)
         if not (roots or particles or sprites or mesh_particles or stripes) and state is None:

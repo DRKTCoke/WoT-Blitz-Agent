@@ -16,6 +16,7 @@ REPO = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "tools"))
 
 import asset_release as ar  # noqa: E402
+from prepare_cloud_asset_snapshot import prepare  # noqa: E402
 
 
 def _write_pack(
@@ -332,7 +333,7 @@ def test_delta_reports_added_modified_removed():
         assert delta["dataset_id"] == "11.21.0"
 
 
-def test_stamp_dry_run_does_not_write_version():
+def test_stamp_dry_run_rejects_incomplete_candidate():
     with tempfile.TemporaryDirectory() as tmp:
         pack = _write_pack(pathlib.Path(tmp) / "11.21.0", BASE_FILES)
         args = type("Args", (), {
@@ -340,7 +341,12 @@ def test_stamp_dry_run_does_not_write_version():
             "label": None, "release": None, "min_client": None, "notes": None,
             "status": "active", "dry_run": True,
         })()
-        assert ar.command_stamp(args) == 0
+        try:
+            ar.command_stamp(args)
+        except ar.ReleaseError as exc:
+            assert "Missing required asset files" in str(exc)
+        else:
+            raise AssertionError("stamp accepted an incomplete candidate")
         assert not (pack / "version.json").exists()
 
 
@@ -373,6 +379,55 @@ def test_dataset_id_allows_client_smartdlc_slot_naming():
         except ar.ReleaseError:
             continue
         raise AssertionError(f"dataset_id 应拒绝: {bad!r}")
+
+
+def test_cloud_snapshot_publishes_only_verified_pack_paths():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp).resolve()
+        files = {**BASE_FILES, "index.json": b"{}"}
+        first = _write_pack(root / "first", files)
+        second = _write_pack(root / "second", files, game_version="release/11.22.0")
+        _stamp(first, "11.21.0")
+        _stamp(second, "11.22.0")
+        (first / "overhead").mkdir()
+        (first / "overhead/raw.rgba").write_bytes(b"intermediate")
+
+        out = root / "cloud"
+        prepare([first, second], "11.21.0", out)
+        upload = out / "upload"
+        index = ar.load_json(out / "index.json")
+        catalog = ar.load_json(upload / "versions.json")
+        assert index["default"] == catalog["default"] == "11.21.0"
+        assert [row["id"] for row in catalog["datasets"]] == ["11.22.0", "11.21.0"]
+        assert not (upload / "index.json").exists()
+        assert not (upload / "v/11.21.0/overhead").exists()
+        assert os.path.samefile(upload / "v/11.21.0/map/x.webp", first / "map/x.webp")
+        published = {p.relative_to(upload).as_posix() for p in upload.rglob("*") if p.is_file()}
+        assert set(index["files"]) == published
+        for name, identity in index["files"].items():
+            body = (upload / name).read_bytes()
+            assert identity == {"bytes": len(body), "sha256": hashlib.sha256(body).hexdigest()}
+
+        cas = root / "cas"
+        prepare([first, second], "11.21.0", cas, content_addressed=True)
+        catalog = ar.load_json(cas / "index.json")
+        assert catalog["schema"] == 2
+        body_sha = hashlib.sha256(BASE_FILES["map/x.webp"]).hexdigest()
+        assert catalog["files"]["v/11.21.0/map/x.webp"] == catalog["files"]["v/11.22.0/map/x.webp"]
+        artifact = cas / "upload" / "objects" / body_sha[:2] / body_sha
+        assert artifact.read_bytes() == BASE_FILES["map/x.webp"]
+        assert len(list((cas / "upload" / "objects").glob("*/*"))) == len({
+            entry["sha256"] for entry in catalog["files"].values()
+        })
+
+        (second / "data/a.json").write_bytes(b"wrong")  # Same length as alpha.
+        failure = root / "bad"
+        try:
+            prepare([first, second], "11.21.0", failure)
+        except ar.ReleaseError:
+            assert not failure.exists()
+        else:
+            raise AssertionError("corrupted pack was accepted")
 
 
 if __name__ == "__main__":

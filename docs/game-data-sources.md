@@ -1,5 +1,11 @@
 # 游戏数据来源与 BlitzKit 依赖评估
 
+## 新候选包完整性
+
+正式版、超测与 SmartDLC 使用同一套[导出与发布流程](asset-publishing.md)。全量从客户端 ZIP 的完整 Data 清单复核源文件，按候选包的 `tanks.pb` 重建车辆表，运行模型、涂装、挂件、车库及缩略图、UI、地图基地和回放特效导出。研究、音频、地图场景等由上游基础包提供。增量必须使用 apply 阶段固定的计划。新包的 `asset_release.py stamp` 强制检查收尾记录、必需分节、查看器 inventory、版本、关键引用及逐件 SHA-256。直接刷新 manifest 无法补齐缺件，也不能替代收尾。旧 release 的只读验证与回滚保持兼容。
+
+本地 OT12 验证包 `11.4.0.138-r5-20261214-ot12-complete1` 于北京时间 2026-12-14 00:00:37 生成，未上线。客户端 `11.4.0.147_7434309 12.0.0_supertest2 WOTB_Win7` 的 Data 含 49,923 个文件。以同版 lightfix3 为基础包，重导后清单共 19,065 个文件、15,963,896,105 字节，SHA-256 为 `e0958fd5b096f31a26ab9c8e1b66e3f4e59e497772ed539ae4f8eae550fe921c`。覆盖 747 辆车、44 个地图资源键、6 个车库及缩略图、1,147 条涂装登记、56 套挂件、20 个回放特效文件和 2,005 个 UI 文件。节日挂件对应 362 辆车，九个状态仍为部分预览。车辆 5889 有 11 条登记缺少场景挂点，组队车库的 `field_flowers_RM` 使用已记录的 BC1 回退。同步 UI 时先清理失效拼写，再安装源路径，并逐组校验文件名与摘要，避免 Windows 上大小写变更造成丢件。
+
 > 回答两个问题：**每一份数据到底从哪来**，以及**能否摆脱对 BlitzKit 数据源的依赖、
 > 改由解析本机游戏文件自产**。文末附资产 origin（Alibaba；COS 为 legacy）发布流程与
 > 运维陷阱。所有结论均有实测证据。
@@ -145,9 +151,11 @@ stock `turret_01` plate 11 = 130 mm 主装甲 vs top `turret_02` plate 11 = 30 m
 缺失节点号、重复模块对或视觉 GLB 不匹配时，导出报告车型和配置。旧包必须以同版本 `models.pb` 刷新。
 `model_has_turret=false` 来自客户端 XML 的 `<hull><fakeTurrets>`，允许固定战斗室的视觉场景没有炮塔节点。
 回放需要唯一模块对或唯一客户端配置。几何缺省和载入错误由消费端显示或记录。碰撞网格缺失时只保留可确认的装甲板。
-全量导出的旧索引按视觉 GLB 默认场景节点号排序，遍历全部根和子节点并排除备用状态场景。存量包补件保留旧客户端读取的索引和部件计数。
+旧索引仍按视觉 GLB 默认场景的数字节点号排序生成，遍历全部根及其子节点，排除备用状态场景。
 VK 30.01 H 的客户端映射为 2 / 11，视觉排序索引为 1 / 9。
-超测 XM69 Hacker（30497）的 `undamaged` 路径声明 `Gun_01`，而 `collisionModel` 和视觉、碰撞两份 SC2 都使用 `Gun_02`。诊断保留这项源冲突，候选包使用已验证的 2。正式 11.22 数据的 1561 套节点映射复核一致。
+超测 XM69 Hacker（30497）的 `undamaged` 路径声明 `Gun_01`，而 `collisionModel` 和视觉、碰撞两份 SC2 都使用 `Gun_02`。诊断保留这项源冲突，线上超测包的 `data/models.pb` 使用已验证的 2。
+
+2026-12-11 的 `modelparts1` 已将映射发布至生产的 6 个数据集，覆盖 9,364 套模块配置。旧索引保留基线值以兼容旧客户端，WotbTools #1242 起按节点号选择视觉和碰撞部件。发布记录见[数据存量 §2.1](data-inventory.md#21-alibaba-asset-origin数据面主力)。
 
 **厚度序列化精度**（2026-10-20）：`tank/{id}.json` 的 plate/track 厚度按 **0.01mm**
 清洗（`round_armor_mm`），既去掉 f32 尾差又保留 `6.35` 这类真实板值；**不要退回
@@ -668,6 +676,8 @@ BT-2（1025）：`<armor_8>0<vehicleDamageFactor>0.0</vehicleDamageFactor>`，Bl
 
 生产入口为 `https://assets.wotbtools.com`。当前正式版本及覆盖情况见[数据清单](data-inventory.md#21-alibaba-asset-origin数据面主力)。从冻结客户端导出、构建候选包、校验和上线的命令统一维护在[客户端数据导出与发布](asset-publishing.md)。
 
+TX1 的 `https://wotbtools.com/cloud` 用同一快照索引从阿里读取 `.json` 和 `.pb`，从清华云盘分发模型、地图场景等其余文件。清华云盘保存该快照的完整版本副本。默认生产域仍提供完整发布包。 [云盘分流发布流程](asset-publishing.md#4-清华云盘独立资产入口)
+
 - `releases/<release-id>` 不可变。公开路由 `/v/<dataset-id>/` 由 `datasets/<id>` 指向 release，根路由由 `current` 指向默认 dataset。`versions.json` 是选择器的目录。
 - dataset ID 使用小写字母、数字、点、连字符及下划线。下划线表示 SmartDLC 客户端槽位。`version.json` 记录 dataset/release 身份、文件 manifest SHA-256 和内容摘要。摘要只纳入规范化的内容路径、哈希与数据版本语义，排除时间戳和工作树信息。
 - 主机 `dataset.sh` 管理 link、default、rollback，发布前做完整文件验证。回滚 release 可与新 release 共享硬链接。存储与去重详见[资产对象库](asset-store.md)。COS 只供旧客户端和回滚。
@@ -1183,12 +1193,6 @@ Steam 11.22.0 `0xb0ebc0` 读父发射器变换，`0xb10320` 按 `stripeVertexSpa
 #### 涂装相位（phase.json）
 
 `glb/<tank_id>/phase.json`（`tools/export_tank_camo_phase.py`）：`{schema:1, batches:{<部件节点名>:[a,b,c,d]}}`——把导出批次顶点 Y 还原到客户端波函数读取的变换前空间（`nativeY = a·x + b·y + c·z + d`）。生成时对每辆车以 `capture_phase=True` 重导并与包内 `model.glb` **逐字节比对**，一致才写；批次节点在 GLB 内均名 `0000`，故按父部件节点名索引（同部件共享烘焙矩阵、逐车唯一）。线上 `11.22.0` 覆盖 740/742（`19217`/`20497` 保持无文件，前端 fail-closed 禁用脉冲），`11.21.0_1` 全覆盖 739/739（其中 19537 复用 11.22.0 验证过的同字节模型行）。
-
-本机 `11.22.0_1` 验收候选核验 742/742 份相位。对跨版本复用的车模，`export_tank_camo_phase.py`
-可重复传入 `--fallback-game-data <冻结客户端 Data>`。主输入无法复现目标 GLB 时，备用输入仍需逐字节
-复现同一 `model.glb`。多份匹配输入的相位行不同即拒绝写入。`_phase_summary.json.fallbackIds`
-记录命中的备用输入序号，按参数顺序从 1 开始。三辆本机样本 `19217`、`20497` 使用 `11.21.0_1`
-输入，`19537` 使用 `11.22.0` 输入也可复现。相位和报告按同目录原子替换，适用于硬链接候选包。
 
 #### 涂装原生动画流与定时可见性
 

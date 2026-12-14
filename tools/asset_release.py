@@ -280,6 +280,15 @@ def load_version(pack: Path) -> dict:
     return version
 
 
+def check_release_modules(pack: Path, manifest: dict) -> None:
+    from asset_completeness import require_finalized
+
+    try:
+        require_finalized(pack, manifest)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise ReleaseError(f"候选包完整性校验失败: {exc}") from exc
+
+
 def verify_dataset(pack: Path, *, full: bool) -> dict:
     version = load_version(pack)
     manifest = load_manifest(pack)
@@ -294,6 +303,9 @@ def verify_dataset(pack: Path, *, full: bool) -> dict:
         raise ReleaseError(
             f"{pack.name}: content_digest 不符（version {version['content_digest']}，实际 {actual_digest}）"
         )
+    # Existing immutable releases remain readable for catalog generation and rollback.
+    if "finalized" in (manifest.get("data_version") or {}) or "asset_contract" in version:
+        check_release_modules(pack, manifest)
     return version
 
 
@@ -304,6 +316,23 @@ def version_sort_key(game_version: str) -> tuple:
     for token in value.split("."):
         parts.append((0, int(token)) if token.isdigit() else (1, token))
     return tuple(parts)
+
+
+def catalog_entry(version: dict) -> dict:
+    return {
+        "id": version["dataset_id"],
+        "label": version.get("label") or version["dataset_id"],
+        "game_version": version["game_version"],
+        "variant": version.get("variant"),
+        "release": version["release"],
+        "tank_count": version.get("tank_count"),
+        "generated": version["generated"],
+        "content_digest": version["content_digest"],
+        "manifest_sha256": version["manifest_sha256"],
+        "min_client": version.get("min_client"),
+        "status": version["status"],
+        "notes": version.get("notes") or "",
+    }
 
 
 def collect_datasets(root: Path, *, full: bool) -> list[dict]:
@@ -334,22 +363,7 @@ def collect_datasets(root: Path, *, full: bool) -> list[dict]:
             raise ReleaseError(
                 f"dataset_id 与目录名不一致: {version['dataset_id']!r} vs {child.name!r}"
             )
-        datasets.append(
-            {
-                "id": version["dataset_id"],
-                "label": version.get("label") or version["dataset_id"],
-                "game_version": version["game_version"],
-                "variant": version.get("variant"),
-                "release": version["release"],
-                "tank_count": version.get("tank_count"),
-                "generated": version["generated"],
-                "content_digest": version["content_digest"],
-                "manifest_sha256": version["manifest_sha256"],
-                "min_client": version.get("min_client"),
-                "status": version["status"],
-                "notes": version.get("notes") or "",
-            }
-        )
+        datasets.append(catalog_entry(version))
     canonical_ids = {item["id"] for item in datasets}
     for alias, target in aliases.items():
         if target not in canonical_ids:
@@ -365,7 +379,10 @@ def collect_datasets(root: Path, *, full: bool) -> list[dict]:
 
 def command_stamp(args: argparse.Namespace) -> int:
     pack = Path(args.pack).resolve()
+    if (pack / "version.json").exists():
+        raise ReleaseError("已 stamp 的包不可变，请先创建独立候选包")
     manifest = load_manifest(pack)
+    check_release_modules(pack, manifest)
     version = build_version(
         pack,
         dataset_id=args.dataset_id,
@@ -378,6 +395,7 @@ def command_stamp(args: argparse.Namespace) -> int:
         status=args.status,
         manifest=manifest,
     )
+    version["asset_contract"] = 1
     if args.dry_run:
         print(json.dumps(version, ensure_ascii=False, indent=1))
         return 0
