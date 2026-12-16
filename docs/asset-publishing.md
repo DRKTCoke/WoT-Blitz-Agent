@@ -27,6 +27,8 @@ python tools/export_data_version.py full \
 
 收尾核对客户端 build、源快照及研发清单 SHA-256 和逐车集合，然后把该证据及整包摘要写入 `data/data_version.json`。可传 `--release` 在收尾成功后自动 stamp 并运行整包验证。已发布的包保留原有契约和回滚能力。
 
+缺少客户端 XML 明确引用的炮塔或炮管时，全量导出默认终止。经复核确认视觉及碰撞 GLB 都缺少该节点后，可用 `--unavailable-model-parts` 提供 JSON 数组，逐项填写 `[车辆 ID, 炮塔局部 ID, 炮管局部 ID, "turret" 或 "gun", 节点编号]`。发布包保留这些配置的数值和原版模型，`model_mapping_error` 标记对应配置无法渲染，缺失节点的索引为 null。封包逐项核对产物和声明。声明中已存在的节点、未声明的缺口、重复项和无匹配项均终止导出。
+
 ### 按严格计划增量导出
 
 先用 `plan_data_version.py --strict` 对照两份冻结快照并提供完整 `--tank-bridge`。使用 `tools/export_data_version.py incremental --base-pack "$base_pack" --plan "$plan" --bridge "$bridge"`，同时传入目标客户端 `--game-data`、`--agent-bin`、`--work` 和 `--dataset-id`。入口验证基线，运行 `apply_data_version.py` 和 `finalize_data_version.py`，收尾复算客户端文件摘要。新车从同一快照生成车辆和模型 PB 及炮管遮罩，经 `--pb-dir` 和 `--gun-mask-slices` 接入。变化影响外观时提供同版 `--camouflage-dir`、`--attachments-dir`、`--garage-dir`。延期地图变更和只运行部分 handler 的候选包不能进入发布。缺少可信基线或完整计划时，从冻结快照走全量入口。

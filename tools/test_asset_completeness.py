@@ -8,7 +8,7 @@ import unittest
 from zipfile import ZipFile
 
 import asset_release as ar
-from asset_completeness import content_id, require_finalized
+from asset_completeness import check_unavailable_configs, content_id, require_finalized
 from export_client_assets import verify_snapshot
 from extract_client_snapshot import extract
 
@@ -98,6 +98,8 @@ class Completeness(unittest.TestCase):
         entries = {item["path"]: item for item in manifest["files"]}
         for name in ("tank/1.json", "game_data/1.json"):
             entries[name] = entry(name, b"{}")
+        (self.pack / "tank").mkdir()
+        (self.pack / "tank/1.json").write_bytes(encoded({"configs": []}))
         (self.pack / module_path).parent.mkdir()
         for meta_build, module_build, ident, error in [
             ("old build", "11.4 build", 1, "Research build"),
@@ -118,6 +120,26 @@ class Completeness(unittest.TestCase):
                     check_full_export(self.pack, version, entries, {"1"})
             else:
                 check_full_export(self.pack, version, entries, {"1"})
+
+    def test_unavailable_export_requires_exact_configuration_and_null_gun_index(self):
+        folder = self.pack / "tank"
+        folder.mkdir(parents=True)
+        config = {"turret_local": 4, "gun_local": 13, "gun_node": 7,
+                  "gun_index": None, "model_mapping_error": "visual gun_07 missing"}
+        path = folder / "513.json"
+        path.write_bytes(encoded({"configs": [config]}))
+        expected = [[513, 4, 13, "gun", 7]]
+        check_unavailable_configs(self.pack, {"513"}, expected)
+        with self.assertRaisesRegex(ValueError, "differ from declaration"):
+            check_unavailable_configs(self.pack, {"513"}, [])
+        with self.assertRaisesRegex(ValueError, "Invalid unavailable model configuration"):
+            check_unavailable_configs(self.pack, {"513"}, [[513, 4, 13, "gun", 6]])
+        with_two_gaps = dict(config, turret_node=2, turret_index=None)
+        path.write_bytes(encoded({"configs": [with_two_gaps]}))
+        check_unavailable_configs(self.pack, {"513"}, [*expected, [513, 4, 13, "turret", 2]])
+        path.write_bytes(encoded({"configs": [dict(config, gun_index=2)]}))
+        with self.assertRaisesRegex(ValueError, "Invalid unavailable model configuration"):
+            check_unavailable_configs(self.pack, {"513"}, expected)
 
     def test_incremental_animation_change_invalidates_both_consumers(self):
         from finalize_data_version import required_viewer_exports

@@ -121,7 +121,15 @@ def export_vehicle_assets(args, work, roster):
     run(TOOLS / "export_ui_elements.py", "--all", "--data-root", client, "--out", cache / "ui")
     shutil.move(viewer / "gun-effects", data / "replay_gun_effects")
     agent(args, work, "update-data", "--game-dir", client, "--offline", "--force")
-    agent(args, work, "dump-tank-data", "--out", data / "tank_data")
+    export_tank_data(args, work, roster)
+
+
+def export_tank_data(args, work, roster):
+    data = work / "data"
+    command = ["dump-tank-data", "--out", data / "tank_data"]
+    if args.unavailable_model_parts is not None:
+        command.extend(("--unavailable-model-parts", args.unavailable_model_parts))
+    agent(args, work, *command)
     agent(args, work, "dump-shell-kinds", "--out", data / "shell_kinds.json")
     for name in ("game_data", "tank_data"):
         actual = {p.stem for p in (data / name).glob("*.json")}
@@ -131,7 +139,8 @@ def export_vehicle_assets(args, work, roster):
 
 def derive_maps(args, work, map_index, pack):
     run_path = args.frontend / "scripts/bake-ground-overhead.mjs"
-    subprocess.run(["node", run_path, "--pack", pack, "--all"], cwd=args.frontend, check=True)
+    subprocess.run(["node", run_path, "--pack", pack, "--map-index", map_index, "--all"],
+                   cwd=args.frontend, check=True)
     renders = work / "overhead"
     run(TOOLS / "archive_overhead_bake.py", "--pack", pack, "--dest", renders, "--clear-pack")
     expected = {row["key"] for row in json.loads((pack / "index.json").read_bytes())["maps"].values()}
@@ -150,10 +159,9 @@ def derive_maps(args, work, map_index, pack):
     export_bases(pack, args.game_data)
 
 
-def full(args):
-    work = args.work
+def full_source(args):
     client = args.game_data
-    if work.is_relative_to(client) or client.is_relative_to(work):
+    if args.work.is_relative_to(client) or client.is_relative_to(args.work):
         raise ValueError("Build workspace must be separate from the frozen client")
     validate_dataset_id(args.dataset_id)
     os.environ["WOTB_CLIENT_SNAPSHOT"] = "1"
@@ -169,6 +177,12 @@ def full(args):
     build = client_version(client)
     if not build:
         raise ValueError("Missing client build")
+    return snapshot, build, localization_files
+
+
+def full(args):
+    work = args.work
+    source = full_source(args)
     work.mkdir(parents=True, exist_ok=False)
     bridge, roster = collect_core(args, work)
     (work / "data/cache").mkdir()
@@ -176,7 +190,12 @@ def full(args):
         maps = pool.submit(export_maps, args, work)
         export_vehicle_assets(args, work, roster)
         map_index = maps.result()
+    assemble_full(args, bridge, map_index, source)
 
+
+def assemble_full(args, bridge, map_index, source):
+    work = args.work
+    snapshot, build, localization_files = source
     data = work / "data"
     pack = work / "pack"
     version = json.loads((data / "data_version.json").read_bytes())
@@ -187,6 +206,9 @@ def full(args):
         "research_sha256": sha256_file(data / "research/meta.json"),
         "localization_files": localization_files,
     }
+    if args.unavailable_model_parts is not None:
+        version["export_source"]["unavailable_model_parts"] = sorted(
+            json.loads(args.unavailable_model_parts.read_bytes()))
     write_json(data / "data_version.json", version)
     run(ROOT / "scripts/export_asset_pack.py", "--data", data, "--out", pack,
         "--map-index", map_index, "--dataset-id", args.dataset_id,
@@ -263,6 +285,8 @@ def main():
     command.add_argument("--bridge", type=existing_path)
     command.add_argument("--supplement", type=existing_path, default=ROOT / "data/local_pb_supplement.json")
     command.add_argument("--localizations", type=existing_path, action="append", default=[])
+    command.add_argument("--unavailable-model-parts", type=existing_path,
+                         help="Reviewed [tank, turret local, gun local, part, node] asset gaps")
     command.set_defaults(export=full)
     overlay = modes.add_parser("incremental", parents=[common],
                                help="Apply a strict source plan and validate the completed candidate")

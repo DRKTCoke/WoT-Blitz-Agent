@@ -151,6 +151,37 @@ def check_full_export(pack: Path, version: dict, entries: dict, roster: set[str]
         ids = {Path(path).stem for path in entries if re.fullmatch(fr"{domain}/[0-9]+\.json", path)}
         if ids != roster:
             raise ValueError(f"{domain} roster differs from the exported models: {sorted(ids ^ roster)}")
+    check_unavailable_configs(pack, roster, source.get("unavailable_model_parts", []))
+
+
+def check_unavailable_configs(pack: Path, roster: set[str], declared: list) -> None:
+    if (not isinstance(declared, list) or any(
+            not isinstance(row, list) or len(row) != 5 or row[3] not in ("turret", "gun")
+            or any(type(value) is not int or not 0 <= value <= 0xFFFFFFFF
+                   for value in (*row[:3], row[4]))
+            for row in declared)):
+        raise ValueError("Invalid unavailable model configuration declaration")
+    expected = {}
+    for tank, turret, gun, part, node in declared:
+        parts = expected.setdefault((tank, turret, gun), {})
+        if part in parts:
+            raise ValueError("Duplicate unavailable model configuration declaration")
+        parts[part] = node
+    actual = set()
+    for tank in roster:
+        for config in read_json(pack / "tank" / f"{tank}.json")["configs"]:
+            if config.get("model_mapping_error") is None:
+                continue
+            row = (int(tank), config["turret_local"], config["gun_local"])
+            if (row in actual or not isinstance(config["model_mapping_error"], str)
+                    or not config["model_mapping_error"]):
+                raise ValueError(f"Invalid unavailable model configuration: {row}")
+            for part, node in expected.get(row, {}).items():
+                if config[f"{part}_node"] != node or config[f"{part}_index"] is not None:
+                    raise ValueError(f"Invalid unavailable model configuration: {row} {part}_{node:02}")
+            actual.add(row)
+    if expected.keys() != actual:
+        raise ValueError(f"Unavailable model configurations differ from declaration: {sorted(expected.keys() ^ actual)}")
 
 
 def require_finalized(pack: Path, manifest: dict) -> None:

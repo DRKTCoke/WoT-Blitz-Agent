@@ -136,6 +136,9 @@ enum Commands {
         /// Stage model-part metadata from an existing asset pack using its own model definitions
         #[arg(long, requires = "out")]
         from_pack: Option<PathBuf>,
+        /// Exact [tank ID, turret local ID, gun local ID, "turret" or "gun", node] gaps
+        #[arg(long, conflicts_with = "from_pack")]
+        unavailable_model_parts: Option<PathBuf>,
     },
     /// Export the global shell-id → shell-type table as JSON（射击复现弹种反解表；
     /// tanks.pb 全量展开，与回放 shell_id 同域——静态资产面前端常量生成入口）
@@ -501,11 +504,21 @@ fn main() -> Result<()> {
         Commands::DumpMapIndex => {
             println!("{}", wotb_agent::wargaming::map_assets::dump_map_index());
         }
-        Commands::DumpTankData { out, from_pack } => {
-            use wotb_agent::wargaming::tank_configs::{export_tank_data, refresh_pack_model_parts};
+        Commands::DumpTankData { out, from_pack, unavailable_model_parts } => {
+            use wotb_agent::wargaming::tank_configs::{
+                UnavailableModelPart, export_tank_data_with_gaps, refresh_pack_model_parts,
+            };
             let total = match from_pack {
                 Some(pack) => refresh_pack_model_parts(&pack, &out)?,
-                None => export_tank_data(&out)?,
+                None => {
+                    let unavailable = unavailable_model_parts
+                        .map(|file| -> anyhow::Result<Vec<UnavailableModelPart>> {
+                            Ok(serde_json::from_slice(&std::fs::read(file)?)?)
+                        })
+                        .transpose()?
+                        .unwrap_or_default();
+                    export_tank_data_with_gaps(&out, &unavailable)?
+                }
             };
             println!("导出 {total} 份 per-tank JSON → {}", out.display());
         }

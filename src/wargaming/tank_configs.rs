@@ -166,6 +166,26 @@ pub fn global_resolver() -> Arc<TankResolver> {
 /// 导出全部 per-tank JSON（资产打包用）：初始化全局 resolver 后逐车物化。
 /// 返回导出份数。CLI `dump-tank-data` 与打包器消费。
 pub fn export_tank_data(out: &std::path::Path) -> anyhow::Result<usize> {
+    export_tank_data_with_gaps(out, &[])
+}
+
+#[derive(Clone, Copy, Debug, serde::Deserialize, Eq, Ord, PartialEq, PartialOrd)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelPart {
+    Gun,
+    Turret,
+}
+
+pub type UnavailableModelPart = (u32, u32, u32, ModelPart, u32);
+
+/// Export numeric configurations with explicitly confirmed missing assets.
+/// The normal model_mapping_error is retained so renderers reject those configurations.
+pub fn export_tank_data_with_gaps(
+    out: &std::path::Path,
+    unavailable: &[UnavailableModelPart],
+) -> anyhow::Result<usize> {
+    let mut unresolved: std::collections::BTreeSet<_> = unavailable.iter().copied().collect();
+    anyhow::ensure!(unresolved.len() == unavailable.len(), "duplicate unavailable model part");
     let resolver = TankResolver::load_from_json_file(
         crate::data::data_path("tank_cache.json").as_path(),
     )?;
@@ -173,11 +193,12 @@ pub fn export_tank_data(out: &std::path::Path) -> anyhow::Result<usize> {
     set_global_resolver(resolver);
     let mut problems = Vec::new();
     for &id in &ids {
-        if let Err(error) = validate_tank_model_parts(id, &build_configs(id)) {
+        if let Err(error) = validate_tank_model_parts(id, &build_configs(id), &mut unresolved) {
             problems.push(format!("tank {id}: {error:#}"));
         }
     }
     anyhow::ensure!(problems.is_empty(), "model mapping errors:\n{}", problems.join("\n"));
+    anyhow::ensure!(unresolved.is_empty(), "declared model gaps were not observed: {unresolved:?}");
     std::fs::create_dir_all(out)?;
     let total = ids.len();
     for (i, id) in ids.iter().copied().enumerate() {
@@ -589,19 +610,29 @@ fn checked_model_indices(
     turrets: &[u32], guns: &[u32], turret: Option<u32>, gun: Option<u32>, has_turret: Option<bool>,
 ) -> anyhow::Result<(Option<usize>, usize)> {
     use anyhow::Context;
-    let turret = turret.context("unresolved turret node in models.pb")?;
     let gun = gun.context("unresolved gun node in models.pb")?;
     let gun_index = guns.binary_search(&gun).ok()
         .with_context(|| format!("visual gun_{gun:02} missing; available {guns:?}"))?;
-    let turret_index = match turrets.binary_search(&turret) {
-        Ok(index) => Some(index),
-        Err(_) if turrets.is_empty() && has_turret == Some(false) => None,
-        Err(_) => anyhow::bail!("visual turret_{turret:02} missing; available {turrets:?}, hasTurret={has_turret:?}"),
-    };
-    Ok((turret_index, gun_index))
+    Ok((checked_turret_index(turrets, turret, has_turret)?, gun_index))
 }
 
-fn validate_tank_model_parts(id: u32, configs: &[Value]) -> anyhow::Result<()> {
+fn checked_turret_index(
+    turrets: &[u32], turret: Option<u32>, has_turret: Option<bool>,
+) -> anyhow::Result<Option<usize>> {
+    use anyhow::Context;
+    let turret = turret.context("unresolved turret node in models.pb")?;
+    match turrets.binary_search(&turret) {
+        Ok(index) => Ok(Some(index)),
+        Err(_) if turrets.is_empty() && has_turret == Some(false) => Ok(None),
+        Err(_) => anyhow::bail!("visual turret_{turret:02} missing; available {turrets:?}, hasTurret={has_turret:?}"),
+    }
+}
+
+fn validate_tank_model_parts(
+    id: u32,
+    configs: &[Value],
+    unresolved: &mut std::collections::BTreeSet<UnavailableModelPart>,
+) -> anyhow::Result<()> {
     use anyhow::Context;
     let (turrets, guns) = visual_model_parts(&model_cache_path(id, "model.glb"))?;
     anyhow::ensure!(!configs.is_empty(), "no client configurations");
@@ -609,9 +640,43 @@ fn validate_tank_model_parts(id: u32, configs: &[Value]) -> anyhow::Result<()> {
     for config in configs {
         let locals = (config["turret_local"].as_u64(), config["gun_local"].as_u64());
         anyhow::ensure!(pairs.insert(locals), "duplicate configuration {locals:?}");
-        checked_model_indices(&turrets, &guns, config["turret_node"].as_u64().map(|n| n as u32),
-            config["gun_node"].as_u64().map(|n| n as u32), config["model_has_turret"].as_bool())
-            .with_context(|| format!("configuration {locals:?}"))?;
+        let turret = config["turret_node"].as_u64().and_then(|n| u32::try_from(n).ok());
+        let gun = config["gun_node"].as_u64().and_then(|n| u32::try_from(n).ok());
+        let has_turret = config["model_has_turret"].as_bool();
+        let error = match checked_model_indices(&turrets, &guns, turret, gun, has_turret) {
+            Ok(_) => continue,
+            Err(error) => error,
+        };
+        let context = || format!("configuration {locals:?}");
+        let Some((t, g, turret, gun)) = locals.0.zip(locals.1).zip(turret.zip(gun))
+            .map(|((t, g), (turret, gun))| (t, g, turret, gun)) else {
+            return Err(error).with_context(context);
+        };
+        let (t, g) = (u32::try_from(t)?, u32::try_from(g)?);
+        let missing = [
+            (checked_turret_index(&turrets, Some(turret), has_turret).is_err(),
+                ModelPart::Turret, turret, "turret_", "turret_index"),
+            (!guns.contains(&gun), ModelPart::Gun, gun, "gun_", "gun_index"),
+        ];
+        let missing = missing.into_iter().filter(|(absent, _, _, _, _)| *absent);
+        if missing.clone().any(|(_, part, node, _, _)| !unresolved.contains(&(id, t, g, part, node))) {
+            return Err(error).with_context(context);
+        }
+        let collision = read_glb_scene_nodes(&model_cache_path(id, "collision.glb"))?;
+        anyhow::ensure!(config["model_mapping_error"].is_string(), "configuration {locals:?} lacks a model error");
+        for (_, part, node, prefix, index_field) in missing {
+            let key = (id, t, g, part, node);
+            anyhow::ensure!(
+                !collision.iter().any(|name| {
+                    name.strip_prefix(prefix)
+                        .and_then(|suffix| suffix.split('_').next())
+                        .and_then(|id| id.parse::<u32>().ok()) == Some(node)
+                }),
+                "declared gap {key:?} still has a collision node"
+            );
+            anyhow::ensure!(config[index_field].is_null(), "declared gap {key:?} still has a visual index");
+            unresolved.remove(&key);
+        }
     }
     Ok(())
 }
