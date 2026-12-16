@@ -1,10 +1,18 @@
 # 数据面清单：运行所需数据总账（来源 · 可替代性 · 完成度）
 
+全量包从已校验的客户端快照经 `tools/export_data_version.py full` 统一生成。候选包记录快照、车辆桥表、补充表、Agent 二进制和研发清单摘要，并核对研发表与车辆资产覆盖。严格计划仍用于增量构建。操作见[客户端数据导出与发布](asset-publishing.md)。
+
+上一版超测客户端 `11.4.0.138_7408695` 的全量导出覆盖 747 辆车及 1,566 个带耐久的炮管配置。机制表包含 196 辆车的 24 种机制，文案只导出该版本车辆声明的机制。同版原生 Equalizer 表有 644 行，其中 643 行匹配发布车辆集合，`european:Cz30_TBT` 未匹配。
+
+按车辆 ID、炮塔和炮管内部名对齐后，1,566 个配置的炮管耐久与 OT12 一致。上一版客户端的 IS 缺少 IS-122 炮塔节点（影响三个配置），该炮塔的 100 mm D10T 配置还缺炮管节点。Sturer Emil 缺少 105 mm K18 炮管节点。四套配置保留数值，模型选择拒绝加载。
+
+上一版超测正式资产入口与 Web g3 提供 `11.4.0.138-r5-previous-20261216-full1`。该包于北京时间 2026-12-16 10:33:23 打戳，包含 18,721 个文件、14,297,517,039 字节及 43 张 2D 底图。Manifest SHA-256 为 `24788f1e15986f57f39100f3fdc4b9c466ee7c67f1773a27a3c307dec8ac0e43`。18,721 个文件均经本地整包校验，2,649 个新增或变更的版本化路径已从公网逐件回读 SHA-256。旧 Web g2 保留 `11.4.0.138-r5-previous-20261215-complete1`。
+
 ## 新候选包完整性
 
 正式版、超测与 SmartDLC 使用同一套[导出与发布流程](asset-publishing.md)。全量从客户端 ZIP 的完整 Data 清单复核源文件，按候选包的 `tanks.pb` 重建车辆表，运行模型、涂装、挂件、车库及缩略图、UI、地图基地和回放特效导出。研究、音频、地图场景等由上游基础包提供。增量必须使用 apply 阶段固定的计划。新包的 `asset_release.py stamp` 强制检查收尾记录、必需分节、查看器 inventory、版本、关键引用及逐件 SHA-256。直接刷新 manifest 无法补齐缺件，也不能替代收尾。旧 release 的只读验证与回滚保持兼容。
 
-本地 OT12 验证包 `11.4.0.138-r5-20261214-ot12-complete1` 于北京时间 2026-12-14 00:00:37 生成，未上线。客户端 `11.4.0.147_7434309 12.0.0_supertest2 WOTB_Win7` 的 Data 含 49,923 个文件。以同版 lightfix3 为基础包，重导后清单共 19,065 个文件、15,963,896,105 字节，SHA-256 为 `e0958fd5b096f31a26ab9c8e1b66e3f4e59e497772ed539ae4f8eae550fe921c`。覆盖 747 辆车、44 个地图资源键、6 个车库及缩略图、1,147 条涂装登记、56 套挂件、20 个回放特效文件和 2,005 个 UI 文件。节日挂件对应 362 辆车，九个状态仍为部分预览。车辆 5889 有 11 条登记缺少场景挂点，组队车库的 `field_flowers_RM` 使用已记录的 BC1 回退。同步 UI 时先清理失效拼写，再安装源路径，并逐组校验文件名与摘要，避免 Windows 上大小写变更造成丢件。
+生产 OT12 包 `11.4.0.138-r5-20261214-ot12-complete1` 于北京时间 2026-12-14 00:00:37 生成，现由规范 dataset `11.4.0.138-r5` 提供。客户端 `11.4.0.147_7434309 12.0.0_supertest2 WOTB_Win7` 的 Data 含 49,923 个文件。以同版 lightfix3 为基础包，重导后清单共 19,065 个文件、15,963,896,105 字节，SHA-256 为 `e0958fd5b096f31a26ab9c8e1b66e3f4e59e497772ed539ae4f8eae550fe921c`。覆盖 747 辆车、44 个地图资源键、6 个车库及缩略图、1,147 条涂装登记、56 套挂件、20 个回放特效文件和 2,005 个 UI 文件。节日挂件对应 362 辆车，九个状态仍为部分预览。车辆 5889 有 11 条登记缺少场景挂点，组队车库的 `field_flowers_RM` 使用已记录的 BC1 回退。同步 UI 时先清理失效拼写，再安装源路径，并逐组校验文件名与摘要，避免 Windows 上大小写变更造成丢件。
 
 > 逐项回答运行期每份数据的**目前来源**、**是否存在可替代来源**、**替代完成度**；另附分发渠道、包内布局、跨领域接线护栏与本地提取工具索引。
 >
@@ -159,7 +167,7 @@ TX1 的 `https://wotbtools.com/cloud` 已使用同一快照索引分流。阿里
 
 `tools/version_diff.py` 将相邻主线 dataset（`data/version_lineage.json`：`11.21.0 → 11.21.0_1 → 11.22.0 → 11.22.0_1 → 11.22.0_2`）的语义差异写到 `release/diffs/`（`index.json` + 各 pair `summary.json`/`tanks/`/`maps/`/`items.json`）。它不属于 dataset manifest、不占对象库；本地由 `scripts/serve_asset_pack.mjs` **第 4 个位置参数**（`[port] [packDir] [datasetsDir] [diffsDir]`）伺服，生产 Caddy 从 `/srv/wotb-assets/diffs/` 伺服（整 pair 不可变，页面回读 `/v/<id>/version.json` 校验 release）。2026-11-28 生产上线回读 62 件（140,079 字节）全部匹配。
 
-即时比较改为 WotbTools 客户端本地计算（2026-12-10）：浏览器 Worker 运行本仓固定提交的 `tools/version_diff.py`，读取各 dataset 现成的 `versions.json` / `version.json` / `manifest.json`、校验版本身份后按需计算任意有向版本对；Agent 仓不再提供 `/compare/v1/` 服务（`tools/serve_version_compare.py` 已移除），静态 `/diffs` 通道保留（比较器 0.2.2 全量与外观域契约见 [game-data-sources.md](game-data-sources.md#58-版本变更-diff-通道diffs2026-11-27)）。
+即时比较改为 WotbTools 客户端本地计算（2026-12-10）：浏览器 Worker 运行本仓固定提交的 `tools/version_diff.py`，读取各 dataset 现成的 `versions.json` / `version.json` / `manifest.json`、校验版本身份后按需计算任意有向版本对。Agent 仓已移除 `/compare/v1/` 服务，静态 `/diffs` 通道保留。比较器 0.2.3 将只有模型字段增删的车辆也记录在 `modelOnly`，原字段仍计入 `schema`。完整契约见 [game-data-sources.md](game-data-sources.md#58-版本变更-diff-通道diffs2026-11-27)。
 
 ## 三、跨领域接线点与护栏
 

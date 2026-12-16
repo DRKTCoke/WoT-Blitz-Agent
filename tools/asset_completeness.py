@@ -59,6 +59,8 @@ def check_modules(pack: Path, manifest: dict) -> None:
     roster = {p.split("/")[1] for p in paths if re.fullmatch(r"glb/[0-9]+/model\.glb", p)}
     if not roster or len(roster) != version["tank_count"]:
         raise ValueError("Model count does not match the dataset roster")
+    if version.get("export_source") is not None:
+        check_full_export(pack, version, entries, roster)
     for tank in sorted(roster):
         for rel in ("model.glb", "collision.glb", "phase.json"):
             require(f"glb/{tank}/{rel}")
@@ -112,6 +114,76 @@ def check_modules(pack: Path, manifest: dict) -> None:
             require("gun-effects/" + asset)
 
 
+def check_full_export(pack: Path, version: dict, entries: dict, roster: set[str]) -> None:
+    source = version["export_source"]
+    digests = ("snapshot_sha256", "bridge_sha256", "supplement_sha256", "agent_sha256", "research_sha256")
+    if source.get("schema") != 1 or any(not re.fullmatch("[0-9a-f]{64}", source.get(key, ""))
+                                        for key in digests):
+        raise ValueError("Invalid full-export provenance")
+    if source["snapshot_sha256"] != version.get("client_snapshot_sha256"):
+        raise ValueError("Full export refers to a different client snapshot")
+    if source["research_sha256"] != entries["research/meta.json"]["sha256"]:
+        raise ValueError("Installed research differs from the full export")
+    research = read_json(pack / "research/meta.json")
+    if research.get("gameVersion") != version["client_build"]:
+        raise ValueError("Research build differs from the frozen client")
+    inventory = {f"research/{path}": row for path, row in research["files"].items()
+                 if not path.startswith("icons/")}
+    if set(inventory) != {path for path in entries if path.startswith("research/")} - {"research/meta.json"}:
+        raise ValueError("Research file set differs from the exported inventory")
+    tanks: set[str] = set()
+    for path, row in inventory.items():
+        if row["sha256"] != entries[path]["sha256"]:
+            raise ValueError(f"Research inventory hash mismatch: {path}")
+        if not re.fullmatch(r"research/modules/[^/]+\.json", path):
+            continue
+        document = read_json(pack / path)
+        if document["meta"]["gameVersion"] != version["client_build"] or document["meta"].get("preview"):
+            raise ValueError(f"Mixed-build research module file: {path}")
+        for vehicle in document["tanks"].values():
+            ident = str(vehicle["tankId"])
+            if ident in tanks:
+                raise ValueError(f"Duplicate research vehicle ID: {ident}")
+            tanks.add(ident)
+    if tanks != roster:
+        raise ValueError(f"Research roster differs from the exported models: {sorted(tanks ^ roster)}")
+    for domain in ("tank", "game_data"):
+        ids = {Path(path).stem for path in entries if re.fullmatch(fr"{domain}/[0-9]+\.json", path)}
+        if ids != roster:
+            raise ValueError(f"{domain} roster differs from the exported models: {sorted(ids ^ roster)}")
+    check_unavailable_configs(pack, roster, source.get("unavailable_model_parts", []))
+
+
+def check_unavailable_configs(pack: Path, roster: set[str], declared: list) -> None:
+    if (not isinstance(declared, list) or any(
+            not isinstance(row, list) or len(row) != 5 or row[3] not in ("turret", "gun")
+            or any(type(value) is not int or not 0 <= value <= 0xFFFFFFFF
+                   for value in (*row[:3], row[4]))
+            for row in declared)):
+        raise ValueError("Invalid unavailable model configuration declaration")
+    expected = {}
+    for tank, turret, gun, part, node in declared:
+        parts = expected.setdefault((tank, turret, gun), {})
+        if part in parts:
+            raise ValueError("Duplicate unavailable model configuration declaration")
+        parts[part] = node
+    actual = set()
+    for tank in roster:
+        for config in read_json(pack / "tank" / f"{tank}.json")["configs"]:
+            if config.get("model_mapping_error") is None:
+                continue
+            row = (int(tank), config["turret_local"], config["gun_local"])
+            if (row in actual or not isinstance(config["model_mapping_error"], str)
+                    or not config["model_mapping_error"]):
+                raise ValueError(f"Invalid unavailable model configuration: {row}")
+            for part, node in expected.get(row, {}).items():
+                if config[f"{part}_node"] != node or config[f"{part}_index"] is not None:
+                    raise ValueError(f"Invalid unavailable model configuration: {row} {part}_{node:02}")
+            actual.add(row)
+    if expected.keys() != actual:
+        raise ValueError(f"Unavailable model configurations differ from declaration: {sorted(expected.keys() ^ actual)}")
+
+
 def require_finalized(pack: Path, manifest: dict) -> None:
     check_modules(pack, manifest)
     version = manifest["data_version"]
@@ -119,5 +191,6 @@ def require_finalized(pack: Path, manifest: dict) -> None:
                for key in ("client_snapshot_sha256", "source_plan_sha256")):
         raise ValueError("Missing same-client snapshot or incremental plan digest")
     proof = version.get("finalized") or {}
-    if proof.get("schema") != 1 or proof.get("files_sha256") != content_id(manifest):
+    schema = 2 if version.get("export_source") is not None else 1
+    if proof.get("schema") != schema or proof.get("files_sha256") != content_id(manifest):
         raise ValueError("Candidate changed or is incomplete. Run finalize_data_version.py before stamp")

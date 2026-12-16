@@ -274,6 +274,7 @@ def main():
         ap.error("请指定 --all 或 --map <key>")
     keys = ([f.stem[: -len(".meta")] for f in sorted(rdir.glob("*.meta.json"))]
             if args.all else [args.map])
+    failed = not keys
     for key in keys:
         try:
             if args.verify:
@@ -285,7 +286,9 @@ def main():
                                                args.allow_legacy_render), ensure_ascii=False))
         except Exception as e:  # noqa: BLE001
             print(json.dumps({"key": key, "error": str(e)[:300]}, ensure_ascii=False))
+            failed = True
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

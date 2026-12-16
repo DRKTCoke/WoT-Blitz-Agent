@@ -53,7 +53,8 @@ fn parse_hull_position(xml: &str) -> Option<[f32; 3]> {
 
 /// 确定游戏数据目录：优先用显式路径，否则在常见目录里自动探测。
 pub fn resolve_game_dir(explicit: Option<&Path>) -> Result<PathBuf> {
-    if let Some(d) = explicit {
+    let snapshot = std::env::var_os("WOTB_CLIENT_DATA").map(PathBuf::from);
+    if let Some(d) = explicit.or(snapshot.as_deref()) {
         if d.exists() {
             return Ok(d.to_path_buf());
         }
