@@ -29,7 +29,7 @@ python tools/export_data_version.py full \
 
 ### 按严格计划增量导出
 
-先用 `plan_data_version.py --strict` 对照两份冻结快照。提供完整 `--tank-bridge`，新车从同一快照生成车辆和模型 PB 及炮管遮罩，交给 `apply_data_version.py`。增量收尾使用 `finalize_data_version.py --plan <原计划>`。收尾复算客户端文件摘要，变化影响外观时需要同版外观导出。延期地图变更不能进入发布。缺少可信基线或完整计划时，从冻结快照走全量入口。
+先用 `plan_data_version.py --strict` 对照两份冻结快照并提供完整 `--tank-bridge`。使用 `tools/export_data_version.py incremental --base-pack "$base_pack" --plan "$plan" --bridge "$bridge"`，同时传入目标客户端 `--game-data`、`--agent-bin`、`--work` 和 `--dataset-id`。入口验证基线，运行 `apply_data_version.py` 和 `finalize_data_version.py`，收尾复算客户端文件摘要。新车从同一快照生成车辆和模型 PB 及炮管遮罩，经 `--pb-dir` 和 `--gun-mask-slices` 接入。变化影响外观时提供同版 `--camouflage-dir`、`--attachments-dir`、`--garage-dir`。延期地图变更和只运行部分 handler 的候选包不能进入发布。缺少可信基线或完整计划时，从冻结快照走全量入口。
 
 `--refresh-manifest` 只更新文件清单。新 release 的 stamp 强制校验完整性与逐文件内容。已 stamp 的目录保持不可变，补件也生成新 release。
 

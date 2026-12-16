@@ -15,7 +15,7 @@ from asset_release import ReleaseError, command_stamp, validate_dataset_id, veri
 from common_io import sha256_file
 from export_client_assets import export_assets, verify_snapshot
 from export_ui_elements import client_version
-from finalize_data_version import export_bases, seal
+from finalize_data_version import VIEWER, export_bases, finalize, seal
 from check_asset_coverage import authored_track_absences, require_coverage
 from pack_incremental import sync_tree
 
@@ -200,11 +200,42 @@ def full(args):
     if absent:
         version["no_authored_track_damage"] = sorted(absent)
     seal(pack, version)
+    finish(args, pack)
+
+
+def finish(args, pack):
     args.pack = pack
     if args.release:
         command_stamp(args)
         verify_dataset(pack, full=True)
     print(f"Validated dataset: {pack}", flush=True)
+
+
+def incremental(args):
+    from plan_data_version import digest_dir, source_digest
+
+    validate_dataset_id(args.dataset_id)
+    if args.work.is_relative_to(args.base_pack) or args.work.is_relative_to(args.game_data):
+        raise ValueError("Build workspace must be separate from the base pack and frozen client")
+    plan = json.loads(args.plan.read_bytes())
+    if not plan.get("strict_source_sha256") or plan["planes"].get("maps-deferred"):
+        raise ValueError("Incremental export requires a strict plan with all map changes")
+    if source_digest(digest_dir(args.game_data)) != plan["strict_source_sha256"]:
+        raise ValueError("The frozen client differs from the source plan")
+    verify_dataset(args.base_pack, full=True)
+    args.work.mkdir(parents=True, exist_ok=False)
+    pack = args.work / "pack"
+    optional = ("pb_dir", "gun_mask_slices")
+    run(TOOLS / "apply_data_version.py", "--base-pack", args.base_pack, "--out-pack", pack,
+        "--game-data", args.game_data, "--bridge", args.bridge, "--plan", args.plan,
+        "--map-index", args.map_index, "--render-dir", args.render_dir,
+        "--agent-bin", args.agent_bin, "--dataset-id", args.dataset_id, "--jobs", args.jobs,
+        *(item for name in optional if getattr(args, name) is not None
+          for item in ("--" + name.replace("_", "-"), getattr(args, name))))
+    args.pack = pack
+    args.export_all = None
+    finalize(args)
+    finish(args, pack)
 
 
 def existing_path(value):
@@ -214,27 +245,42 @@ def existing_path(value):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_subparsers(dest="mode", required=True)
-    command = modes.add_parser("full", help="Rebuild every domain from a verified Data snapshot")
-    command.add_argument("--game-data", type=existing_path, required=True)
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--game-data", type=existing_path, required=True)
+    common.add_argument("--agent-bin", type=existing_path, required=True)
+    common.add_argument("--work", type=lambda value: Path(value).resolve(), required=True)
+    common.add_argument("--jobs", type=int, default=4)
+    common.add_argument("--dataset-id", required=True)
+    common.add_argument("--release", help="Stamp this new immutable release ID after validation")
+    common.add_argument("--variant")
+    common.add_argument("--label")
+    common.set_defaults(game_version=None, min_client=None, notes=None, status="active", dry_run=False)
+    command = modes.add_parser("full", parents=[common],
+                               help="Rebuild every domain from a verified Data snapshot")
     command.add_argument("--snapshot", type=existing_path, required=True)
     command.add_argument("--frontend", type=existing_path, required=True)
-    command.add_argument("--agent-bin", type=existing_path, required=True)
     command.add_argument("--vgmstream", type=existing_path, required=True)
     command.add_argument("--bridge", type=existing_path)
     command.add_argument("--supplement", type=existing_path, default=ROOT / "data/local_pb_supplement.json")
     command.add_argument("--localizations", type=existing_path, action="append", default=[])
-    command.add_argument("--work", type=lambda value: Path(value).resolve(), required=True)
-    command.add_argument("--jobs", type=int, default=4)
-    command.add_argument("--dataset-id", required=True)
-    command.add_argument("--release", help="Stamp this new immutable release ID after validation")
-    command.add_argument("--variant")
-    command.add_argument("--label")
-    command.set_defaults(game_version=None, min_client=None, notes=None, status="active", dry_run=False)
+    command.set_defaults(export=full)
+    overlay = modes.add_parser("incremental", parents=[common],
+                               help="Apply a strict source plan and validate the completed candidate")
+    overlay.add_argument("--base-pack", type=existing_path, required=True)
+    overlay.add_argument("--bridge", type=existing_path, required=True)
+    overlay.add_argument("--plan", type=existing_path, required=True)
+    overlay.add_argument("--map-index", type=existing_path, default=ROOT / "map_index.json")
+    overlay.add_argument("--render-dir", type=existing_path, default=ROOT / "release/overhead-bake")
+    overlay.add_argument("--pb-dir", type=existing_path)
+    overlay.add_argument("--gun-mask-slices", type=existing_path)
+    for name in VIEWER:
+        overlay.add_argument(f"--{name}-dir", type=existing_path)
+    overlay.set_defaults(export=incremental)
     args = parser.parse_args()
     if args.jobs < 1:
         parser.error("--jobs must be positive")
     try:
-        full(args)
+        args.export(args)
     except (ValueError, OSError, KeyError, ReleaseError, subprocess.CalledProcessError) as exc:
         parser.error(str(exc))
 

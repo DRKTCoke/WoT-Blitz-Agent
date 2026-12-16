@@ -214,6 +214,8 @@ def main() -> None:
     # receipt and finalized file set cannot describe an incremental overlay.
     for field in ("export_source", "finalized", "client_snapshot_sha256"):
         dv.pop(field, None)
+    if selected is not None and any(h.active(ctx) and h.name not in selected for h in HANDLERS):
+        dv.pop("source_plan_sha256", None)
     build = client_version(ctx.game_data)
     if build:
         dv["client_build"] = build
