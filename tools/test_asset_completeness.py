@@ -23,7 +23,7 @@ def entry(name, body):
 
 def candidate(pack, profile="runtime"):
     version = {"game_version": "11.4 build", "client_build": "11.4 build", "tank_count": 1,
-               "client_snapshot_sha256": "a" * 64}
+               "source_plan_sha256": "a" * 64}
     index = {"schema": 1, "gameVersion": version["client_build"]}
     files = {
         "data/tanks.pb": b"t", "data/models.pb": b"m", "research/meta.json": b"{}",
@@ -74,26 +74,50 @@ class Completeness(unittest.TestCase):
         self.root = Path(tmp.name)
         self.pack = self.root / "pack"
 
-    def test_full_export_uses_exact_supertest_build_and_versioned_inputs(self):
-        from unittest.mock import patch
-        import finalize_data_version as finalizer
+    def test_legacy_full_candidate_must_be_reexported_to_stamp(self):
+        manifest = candidate(self.pack)
+        version = manifest["data_version"]
+        version["client_snapshot_sha256"] = version.pop("source_plan_sha256")
+        version["finalized"]["files_sha256"] = content_id(manifest)
+        ar.write_json(self.pack / "data/data_version.json", version)
+        ar.write_json(self.pack / "manifest.json", manifest)
+        require_finalized(self.pack, manifest)
+        with self.assertRaisesRegex(ar.ReleaseError, "export_data_version"):
+            ar.command_stamp(stamp_args(self.pack))
 
-        candidate(self.pack)
-        args = SimpleNamespace(pack=self.pack, game_data=self.root / "Data", export_all=self.root / "jobs",
-                               frontend=self.root / "frontend", snapshot=self.root / "snapshot.json",
-                               camouflage_dir=None, attachments_dir=None, garage_dir=None, jobs=2, localizations=[])
-        with patch.object(finalizer, "client_version", return_value="11.4 build") as client, \
-                patch.object(finalizer, "verify_snapshot", return_value="a" * 64), \
-                patch.object(finalizer, "export_assets") as export, patch.object(finalizer, "install_assets") as install:
-            finalizer.finalize(args)
-            export.assert_called_once()
-            self.assertEqual(export.call_args.args[:3], (args.pack.resolve(), args.game_data.resolve(),
-                                                         args.export_all.resolve()))
-            self.assertEqual(install.call_args.args[-1]["attachments"], args.export_all.resolve() / "attachments")
-            client.return_value = "11.4 another-build"
-            with self.assertRaisesRegex(ValueError, "differs"):
-                finalizer.finalize(args)
-            export.assert_called_once()
+    def test_full_export_rejects_resealed_stale_or_incomplete_research(self):
+        from asset_completeness import check_full_export
+
+        module_path = "research/modules/test.json"
+        manifest = candidate(self.pack)
+        version = manifest["data_version"]
+        version["client_snapshot_sha256"] = version.pop("source_plan_sha256")
+        version["export_source"] = dict.fromkeys(
+            ("snapshot_sha256", "bridge_sha256", "supplement_sha256", "agent_sha256"), "a" * 64)
+        version["export_source"]["schema"] = 1
+        entries = {item["path"]: item for item in manifest["files"]}
+        for name in ("tank/1.json", "game_data/1.json"):
+            entries[name] = entry(name, b"{}")
+        (self.pack / module_path).parent.mkdir()
+        for meta_build, module_build, ident, error in [
+            ("old build", "11.4 build", 1, "Research build"),
+            ("11.4 build", "old build", 1, "Mixed-build research"),
+            ("11.4 build", "11.4 build", 9, "Research roster"),
+            ("11.4 build", "11.4 build", 1, None),
+        ]:
+            modules = encoded({"meta": {"gameVersion": module_build}, "tanks": {"x": {"tankId": ident}}})
+            (self.pack / module_path).write_bytes(modules)
+            entries[module_path] = entry(module_path, modules)
+            research = encoded({"gameVersion": meta_build, "files": {
+                "modules/test.json": entries[module_path]}})
+            (self.pack / "research/meta.json").write_bytes(research)
+            entries["research/meta.json"] = entry("research/meta.json", research)
+            version["export_source"]["research_sha256"] = entries["research/meta.json"]["sha256"]
+            if error:
+                with self.assertRaisesRegex(ValueError, error):
+                    check_full_export(self.pack, version, entries, {"1"})
+            else:
+                check_full_export(self.pack, version, entries, {"1"})
 
     def test_incremental_animation_change_invalidates_both_consumers(self):
         from finalize_data_version import required_viewer_exports

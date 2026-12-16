@@ -67,6 +67,15 @@ MECHANIC_TEXT_NAME = {
     "LTCamo": "LTCamo",
     "ATGM": "ATGM",
     "TrayShell": "TrayShell",
+    "AuxiliaryWeapons": "AuxiliaryWeapons",
+    "BurstMode": "BurstMode",
+    "CombatFrenzy": "CombatFrenzy",
+    "ExternalAmmunitionSupply": "ExternalAmmunitionSupply",
+    "RammingConfiguration": "RammingConfiguration",
+    "RechargeableNitro": "RechargeableNitro",
+    "ShellOverheat": "ShellOverheat",
+    "SteadyAimSystem": "SteadyAimSystem",
+    "UnguidedRocket": "UnguidedRocket",
 }
 
 # 弹种 kind 闭集（客户端 shells.xml `<kind>`；与 tools/extract_vehicles.py 的 KIND_ID 同源）。
@@ -155,6 +164,9 @@ def overlay_paths(lang: str, localizations_dir: pathlib.Path | None) -> list[pat
     out: list[pathlib.Path] = []
     if localizations_dir is not None:
         out.append(localizations_dir / f"{lang}.yaml")
+    pinned = os.environ.get("WOTB_PINNED_LOCALIZATIONS")
+    if pinned is not None:
+        return [pathlib.Path(root) / f"{lang}.yaml" for root in pinned.split(os.pathsep) if root]
     localappdata = os.environ.get("LOCALAPPDATA")
     for raw in OVERLAY_DIRS:
         root = raw
@@ -312,21 +324,22 @@ def parse_tray_shell(xml_path: pathlib.Path) -> dict | None:
     return parse_tray_shell_root(root, xml_path.name)
 
 
-def load_mechanic_texts(game_data: pathlib.Path, localizations_dir: pathlib.Path | None) -> tuple[dict, dict]:
+def load_mechanic_texts(game_data: pathlib.Path, localizations_dir: pathlib.Path | None,
+                        authored_names: set[str]) -> tuple[dict, dict]:
     texts: dict[str, dict] = {}
     provenance: dict[str, dict] = {}
     for lang in LANGUAGES:
         strings_path = game_data / "Strings" / f"{lang}.yaml.dvpl"
         base = load_flat_strings(strings_path)
         overlay, overlay_used = load_overlay(lang, localizations_dir)
-        merged = dict(base)
-        merged.update(overlay)
+        merged = {**overlay, **base}
         provenance[lang] = {
             "strings": str(strings_path.relative_to(game_data)).replace("\\", "/"),
             "stringsSha256": sha256_bytes(strings_path.read_bytes()),
             "localizationOverlay": overlay_used,
         }
-        for enum_name, key in MECHANIC_TEXT_NAME.items():
+        for enum_name in sorted(authored_names):
+            key = MECHANIC_TEXT_NAME[enum_name]
             title_key = f"TankMechanics/{key}"
             desc_key = f"TankMechanics/{key}Description"
             missing = [k for k in (title_key, desc_key) if k not in merged]
@@ -425,11 +438,8 @@ def export(game_data: pathlib.Path, bridge_path: pathlib.Path, localizations_dir
             out_rows.append(row)
         tanks[str(info["tankId"])] = {"stem": stem, "mechanics": out_rows}
 
-    texts, text_provenance = load_mechanic_texts(game_data, localizations_dir)
-    # 覆盖完整性：客户端声明的每个机制都必须有文案（当前 15/15）。
-    missing_text = sorted({row["name"] for t in tanks.values() for row in t["mechanics"]} - set(texts))
-    if missing_text:
-        raise ExportError(f"机制文案表缺少：{missing_text}")
+    authored_names = {row["name"] for t in tanks.values() for row in t["mechanics"]}
+    texts, text_provenance = load_mechanic_texts(game_data, localizations_dir, authored_names)
     # TrayShell 声明与 XML 解析必须一一对应。
     declared_tray = {tid for tid, t in tanks.items()
                      if any(m["name"] == "TrayShell" for m in t["mechanics"])}
@@ -442,7 +452,9 @@ def export(game_data: pathlib.Path, bridge_path: pathlib.Path, localizations_dir
         "meta": {
             "gameVersion": game_version(game_data),
             "generatedAt": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "bridge": str(bridge_path.relative_to(REPO_ROOT)).replace("\\", "/"),
+            "bridge": (bridge_path.relative_to(REPO_ROOT).as_posix()
+                       if bridge_path.is_relative_to(REPO_ROOT) else bridge_path.name),
+            "bridgeSha256": sha256_bytes(bridge_path.read_bytes()),
             "parametersScanned": parsed,
             "tanksWithMechanics": len(tanks),
             "skippedStems": sorted(skipped),

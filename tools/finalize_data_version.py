@@ -16,7 +16,6 @@ if str(TOOLS) not in sys.path:
 
 from glb_buffer_views import track_scene  # noqa: E402
 from asset_completeness import VIEWER, check_modules, content_id, require_finalized  # noqa: E402
-from export_client_assets import export_assets, verify_snapshot  # noqa: E402
 from camouflage_pack import export_files, inventory_files, read_json, validate_version  # noqa: E402
 from check_asset_coverage import authored_track_absences, require_coverage  # noqa: E402
 from export_ui_elements import client_version  # noqa: E402
@@ -60,7 +59,8 @@ def seal(pack: Path, version: dict) -> None:
 
     manifest = refresh()
     check_modules(pack, manifest)
-    version["finalized"] = {"schema": 1, "files_sha256": content_id(manifest)}
+    schema = 2 if version.get("export_source") else 1
+    version["finalized"] = {"schema": schema, "files_sha256": content_id(manifest)}
     require_finalized(pack, refresh())
 
 
@@ -101,15 +101,8 @@ def finalize(args: argparse.Namespace) -> None:
     version["client_build"] = actual_build
     version.pop("client_snapshot_sha256", None)
     viewer_dirs = {name: getattr(args, f"{name}_dir") for name in VIEWER}
-    work = args.export_all
-    if work:
-        if not args.frontend or not args.snapshot:
-            raise ValueError("--export-all requires --frontend and --snapshot")
-        if any(viewer_dirs.values()):
-            raise ValueError("Cannot mix automatic exports with manual viewer inputs")
-        version["client_snapshot_sha256"] = verify_snapshot(data, args.snapshot)
-        work = work.resolve()
-        viewer_dirs = {name: work / name for name in VIEWER}
+    if args.export_all:
+        raise ValueError("Full exports now start with tools/export_data_version.py full")
     if plan_sha := version.get("source_plan_sha256"):
         if not args.plan or sha256_file(args.plan) != plan_sha:
             raise ValueError("Provide the exact strict plan used by apply_data_version.py")
@@ -127,11 +120,9 @@ def finalize(args: argparse.Namespace) -> None:
         missing = [f"--{name}-dir" for name in sorted(required) if not viewer_dirs[name]]
         if missing:
             raise ValueError(f"Source assets changed and require new exports: {', '.join(missing)}")
-    if work:
-        export_assets(pack, data, work, args.frontend, args.localizations, args.jobs)
-    elif not version.get("source_plan_sha256"):
-        raise ValueError("Use --export-all for a full candidate, or supply a strict incremental plan")
-    install_assets(pack, data, version, work, args.jobs, viewer_dirs)
+    else:
+        raise ValueError("Use tools/export_data_version.py full, or supply a strict incremental plan")
+    install_assets(pack, data, version, None, args.jobs, viewer_dirs)
 
 
 def install_assets(pack: Path, data: Path, version: dict, work: Path | None, jobs: int, viewer_dirs: dict) -> None:
@@ -210,10 +201,10 @@ def main() -> None:
     parser.add_argument("--game-data", type=Path, required=True)
     parser.add_argument("--plan", type=Path, help="Strict source plan used by the incremental apply")
     parser.add_argument("--jobs", type=int, default=4)
-    parser.add_argument("--export-all", type=Path, metavar="NEW_WORK_DIR", help="Rebuild client assets from the full snapshot")
-    parser.add_argument("--snapshot", type=Path, help="Full Data SHA-256 inventory from extract_client_snapshot.py")
-    parser.add_argument("--frontend", type=Path, help="WotbTools frontend directory for garage previews")
-    parser.add_argument("--localizations", type=Path, action="append", default=[])
+    parser.add_argument("--export-all", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("--snapshot", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("--frontend", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("--localizations", type=Path, action="append", default=[], help=argparse.SUPPRESS)
     for namespace in VIEWER:
         parser.add_argument(f"--{namespace}-dir", type=Path, help="New same-client namespace export")
     args = parser.parse_args()

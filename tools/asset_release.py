@@ -383,6 +383,9 @@ def command_stamp(args: argparse.Namespace) -> int:
         raise ReleaseError("已 stamp 的包不可变，请先创建独立候选包")
     manifest = load_manifest(pack)
     check_release_modules(pack, manifest)
+    data_version = manifest.get("data_version") or {}
+    if data_version.get("export_source") is None and not data_version.get("source_plan_sha256"):
+        raise ReleaseError("新全量包必须由 tools/export_data_version.py full 构建")
     version = build_version(
         pack,
         dataset_id=args.dataset_id,
@@ -395,7 +398,7 @@ def command_stamp(args: argparse.Namespace) -> int:
         status=args.status,
         manifest=manifest,
     )
-    version["asset_contract"] = 1
+    version["asset_contract"] = data_version["finalized"]["schema"]
     if args.dry_run:
         print(json.dumps(version, ensure_ascii=False, indent=1))
         return 0

@@ -63,17 +63,16 @@ def render_garages(frontend: Path, staging: Path, out: Path, log) -> None:
             thread.join()
 
 
-def export_assets(pack: Path, data: Path, work: Path, frontend: Path,
+def export_assets(pb: Path, data: Path, work: Path, frontend: Path,
                   locales: list[Path], jobs: int) -> None:
     from export_tank_glb import read_tank_table
 
-    if work.is_relative_to(pack) or work.is_relative_to(data):
-        raise ValueError("Export workspace must be outside the pack and client")
+    if work.is_relative_to(data):
+        raise ValueError("Export workspace must be outside the client snapshot")
     work.mkdir(parents=True, exist_ok=False)
-    pb = pack / "data/tanks.pb"
     roster = read_tank_table(pb)
-    if not roster or {str(key) for key in roster} != {p.parent.name for p in (pack / "glb").glob("*/model.glb")}:
-        raise ValueError("Candidate model roster differs from tanks.pb")
+    if not roster:
+        raise ValueError("Empty tanks.pb roster")
     bridge = work / "bridge.json"
     bridge.write_text(json.dumps(roster, sort_keys=True), encoding="utf-8")
     localizations = [arg for path in locales for arg in ("--localizations", path)]

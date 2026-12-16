@@ -348,6 +348,13 @@ class Names:
     )
 
     @classmethod
+    def overlay_dirs(cls) -> tuple[str, ...]:
+        pinned = os.environ.get("WOTB_PINNED_LOCALIZATIONS")
+        if pinned is not None:
+            return tuple(path for path in pinned.split(os.pathsep) if path)
+        return cls.OVERLAY_DIRS
+
+    @classmethod
     def _unescape(cls, s: str) -> str:
         def sub(m):
             e = m.group(1)
@@ -364,7 +371,7 @@ class Names:
         """运行时本地化覆盖层 → {原文键: 值}（只收拉丁值）。缺失/不可读时返回空表。"""
         out: dict[str, str] = {}
         localappdata = os.environ.get("LOCALAPPDATA")
-        for d in Names.OVERLAY_DIRS:
+        for d in Names.overlay_dirs():
             # %LOCALAPPDATA% 显式展开：os.path.expandvars 在 POSIX 上不认 %VAR% 语法
             # （CI/Linux 会留成字面路径，覆盖层整体失效）。Windows 行为不变。
             if "%LOCALAPPDATA%" in d:

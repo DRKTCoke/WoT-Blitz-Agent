@@ -1,5 +1,7 @@
 # 游戏数据来源与 BlitzKit 依赖评估
 
+全量包从已校验的客户端快照经 `tools/export_data_version.py full` 统一生成。候选包记录快照、车辆桥表、补充表、Agent 二进制和研发清单摘要，并核对研发表与车辆资产覆盖。严格计划仍用于增量构建。操作见[客户端数据导出与发布](asset-publishing.md)。
+
 ## 新候选包完整性
 
 正式版、超测与 SmartDLC 使用同一套[导出与发布流程](asset-publishing.md)。全量从客户端 ZIP 的完整 Data 清单复核源文件，按候选包的 `tanks.pb` 重建车辆表，运行模型、涂装、挂件、车库及缩略图、UI、地图基地和回放特效导出。研究、音频、地图场景等由上游基础包提供。增量必须使用 apply 阶段固定的计划。新包的 `asset_release.py stamp` 强制检查收尾记录、必需分节、查看器 inventory、版本、关键引用及逐件 SHA-256。直接刷新 manifest 无法补齐缺件，也不能替代收尾。旧 release 的只读验证与回滚保持兼容。

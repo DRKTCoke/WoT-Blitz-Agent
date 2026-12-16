@@ -628,7 +628,7 @@ def load_localization_overlay(lang: str) -> dict:
     （含 `#artefacts:...` / `provisions/...`），与 flat_lookup 的查找口径一致。
     """
     localappdata = os.environ.get("LOCALAPPDATA")
-    for d in Names.OVERLAY_DIRS:
+    for d in Names.overlay_dirs():
         if "%LOCALAPPDATA%" in d:
             if not localappdata:
                 continue

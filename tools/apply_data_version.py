@@ -210,6 +210,10 @@ def main() -> None:
         },
         "inputs": plan.get("pins") or {},
     })
+    # A source plan is the evidence for this candidate. The base's full-build
+    # receipt and finalized file set cannot describe an incremental overlay.
+    for field in ("export_source", "finalized", "client_snapshot_sha256"):
+        dv.pop(field, None)
     build = client_version(ctx.game_data)
     if build:
         dv["client_build"] = build
