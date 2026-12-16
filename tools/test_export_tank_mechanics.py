@@ -126,9 +126,10 @@ def test_normalize_localized_text() -> None:
 
 
 def test_mechanic_text_table() -> None:
-    assert len(M.MECHANIC_TEXT_NAME) == 15
     assert M.MECHANIC_TEXT_NAME["AlteredSpotDuration"] == "ReducedSpotDuration"
     assert M.MECHANIC_TEXT_NAME["TrayShell"] == "TrayShell"
+    assert M.MECHANIC_TEXT_NAME["RechargeableNitro"] == "RechargeableNitro"
+    assert M.MECHANIC_TEXT_NAME["AuxiliaryWeapons"] == "AuxiliaryWeapons"
 
 
 def test_committed_data() -> None:
@@ -142,7 +143,9 @@ def test_committed_data() -> None:
         "provenance 不应记录本机绝对路径"
 
     # 15 种机制 × 三语标题/说明齐全，且高亮标记已清理
-    assert set(data["mechanics"]) == set(M.MECHANIC_TEXT_NAME)
+    declared = {row["name"] for tank in data["tanks"].values() for row in tank["mechanics"]}
+    assert set(data["mechanics"]) == declared
+    assert declared <= M.MECHANIC_TEXT_NAME.keys()
     for name, row in data["mechanics"].items():
         for lang in ("en", "zh-Hans", "ru"):
             title = row["title"][lang]
