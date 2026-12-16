@@ -1161,6 +1161,31 @@ def test_equalizer_falls_back_to_embedded_tank_cache() -> None:
         assert row["factors"]["armor"] == {"old": 3.64, "new": 3.1}
 
 
+def test_compare_pair_retains_vehicle_for_model_schema_additions_and_removals() -> None:
+    for field, change, tank_field in (
+        ("collision_boxes", {"hull": [1, 2, 3]}, True),
+        ("bbox", {"hull": {"max": [1, 2, 3]}}, False),
+        ("model_origins", {"hull": [1, 2, 3]}, True),
+        ("mechanics", {"ability": True}, True),
+    ):
+        with tempfile.TemporaryDirectory() as tmp:
+            old, new = pathlib.Path(tmp) / "old", pathlib.Path(tmp) / "new"
+            old_tank, new_tank = base_tank(), base_tank()
+            old_modules, new_modules = base_modules(), base_modules()
+            (new_tank if tank_field else new_modules[0])[field] = change
+            write_pack(old, dataset="a", release="a-r1", caches=base_cache(),
+                       tanks={"1": old_tank}, modules=old_modules, maps={})
+            write_pack(new, dataset="b", release="b-r1", caches=base_cache(),
+                       tanks={"1": new_tank}, modules=new_modules, maps={})
+            for source, target, side in ((old, new, "added"), (new, old, "removed")):
+                _, resources = vd.compare_pair(source, target)
+                summary = resources["summary.json"]
+                assert summary["tanks"] == []
+                assert summary["counts"]["schema"][side][field] == 1
+                expected = [] if field == "mechanics" else [1]
+                assert [entry["id"] for entry in summary["modelOnly"]] == expected
+
+
 def main() -> int:
     tests = [fn for name, fn in globals().items()
              if name.startswith("test_") and callable(fn)]

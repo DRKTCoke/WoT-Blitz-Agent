@@ -1308,7 +1308,7 @@ Lorraine 120 Alby 1.18→1.15。
   research/geometry/identity）。
 - `schema`：只在单侧出现的字段，按**字段路径聚合**计数（`mechanics:187`、
   `stats.clip:249`、`skills.effects.lobbyIcon:20`），提示消费方 schema 升级，不逐车展开。
-- `modelOnly`：仅 `glb`/`suspension`/`tread`/图标变化、参数无变化。
+- `modelOnly`：模型或碰撞 GLB 变化，且无逐车参数差异。自比较器 0.2.3 起，只有模型字段增删的车辆也进入这个列表，可按车辆汇总模型改动。原字段仍计入 `schema`。
 - `technicalOnly`：只有内部 ID/时间戳类差异的车辆数。
 - `presentation`：`tank_images`（含 2x）、`map2d`、`cover`、`ground` 等展示层重生成。
 - `artifacts`：模型 / 悬挂 / 履带变化，及 `data/` 新增/删除文件。

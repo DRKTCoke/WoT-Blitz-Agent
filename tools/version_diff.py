@@ -15,7 +15,7 @@ WotbTools 版本变更页的静态 diff 工件：
 设计约束（与 AGENTS.md 一致）：
 - 语义主键匹配，不按文件哈希/数组下标判定；内部标识（shell_global_ids、localId、
   stem、gameVersion）不参与变化计数。
-- 单侧出现的字段归入 schema 桶，不逐车展开（例如 11.22 的 mechanics / clip）。
+- 单侧出现的字段归入 schema 桶；模型字段同时保留受影响车辆。
 - 派生资源（map2d/cover/ground.webp、2x tank_images）进 presentation 桶，
   不作为玩法变更。
 - 配对歧义 fail-closed：`--strict` 下任何 unpaired / unresolved 直接失败。
@@ -44,7 +44,7 @@ if str(TOOLS_DIR) not in sys.path:
 from common_io import atomic_write_json, read_glb_json, sha256_file  # noqa: E402
 
 SCHEMA = 1
-TOOL_VERSION = "0.2.2"
+TOOL_VERSION = "0.2.3"
 TOL = 1e-6
 
 
@@ -1973,6 +1973,23 @@ def _tank_model_changed(tank_id: str, old_manifest: dict, new_manifest: dict) ->
     )
 
 
+MODEL_SCHEMA_ROOTS = (
+    "collision_boxes", "gun_collision", "model_origins", "gun_node", "turret_node",
+    "model_has_turret", "model_mapping_error", "model_gun_count", "model_turret_count",
+    "gun_origin", "bbox", "turretOrigin", "stats.bbox", "stats.hullPosition",
+)
+
+
+def _has_model_schema_change(detail: dict) -> bool:
+    return any(
+        path == root or path.startswith(root + ".")
+        for scope in (detail["schema"], detail["research"]["schema"])
+        for side in ("added", "removed")
+        for path in scope[side]
+        for root in MODEL_SCHEMA_ROOTS
+    )
+
+
 def diff_tank(
     tank_id: str,
     old_cache: dict,
@@ -2193,7 +2210,7 @@ model_changed=model_changed,
         unresolved.extend(detail["unresolved"])
         if detail.get("_schemaOnly"):
             technical_only += 1
-            if model_changed:
+            if model_changed or _has_model_schema_change(detail):
                 model_only.append(model_row(tank_id))
             continue
         if detail["configs"]["changed"]:
