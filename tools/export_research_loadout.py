@@ -1359,6 +1359,8 @@ def export_skills(game_data: pathlib.Path, out_dir: pathlib.Path,
             icon_name = ftext(icon, "name")
             if icon_name:
                 break
+        # OT12 declares the same crew skill sprite directly in lobbyIcon.
+        icon_name = icon_name or ftext(node, "lobbyIcon")
         if not icon_name:
             missing.append({"kind": "skill-icon", "id": skill_id})
             continue
