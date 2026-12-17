@@ -99,7 +99,7 @@ _ESC_SUB_RE = re.compile(r"\\(x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|n|
 # 这张表**只收实测确认是同一辆车的**，宁可缺失也不猜——错挂别的车的图标比缺图更糟。
 # 每条依据写在行尾，便于复核。2026-10-10 接入逐车 iconPath 后 735/735 全部由声明源命中，
 # 本表休眠为兜底（仅在声明源缺失的车上才会出场）。
-ICON_ALIAS = {
+ICON_ALIAS: dict[str, str | tuple[str, ...]] = {
     # uk：客户端用 Medium_N / Cruiser_N / Churchill_GC 等短名，模型名走 GB 编号
     "GB01_Medium_Mark_I": "britsh-Medium_I.packed.webp.dvpl",
     "GB05_Vickers_Medium_Mk_II": "britsh-Medium_II.packed.webp.dvpl",
@@ -126,9 +126,12 @@ ICON_ALIAS = {
     "G114_Rheinmetall_Scorpion": "germany-Skorpion.packed.webp.dvpl",
     "G_VK3502_BP": "germany-G_VK3502H_BP.packed.webp.dvpl",
     "H39_captured": "germany-PzKpfw38H_735.packed.webp.dvpl",                 # 显示名 Pz.Kpfw. 38H 735 (f)
-    "JagdTiger_SdKfz_185": "germany-JagdTiger8_8.packed.webp.dvpl",           # 8,8 cm Pak 43 Jagdtiger
-    "JagdTiger_SdKfz_185_Snowstorm": "germany-JagdTiger8_8_Snowstorm.packed.webp.dvpl",
-    "S01_Frankentank": "Frankentank_event.packed.webp.dvpl",                  # 万圣节 Tankenstein；文件名无国家标签
+    # OT12 使用规范车型名。Snowstorm 在同一个客户端里仍保留旧文件名。
+    "JagdTiger_SdKfz_185": ("germany-G65_JagdTiger_SdKfz_185.packed.webp.dvpl",
+                           "germany-JagdTiger8_8.packed.webp.dvpl"),
+    "JagdTiger_SdKfz_185_Snowstorm": ("germany-G65_JagdTiger_SdKfz_185_Snowstorm.packed.webp.dvpl",
+                                     "germany-JagdTiger8_8_Snowstorm.packed.webp.dvpl"),
+    "S01_Frankentank": ("germany-S01_Frankentank.packed.webp.dvpl", "Frankentank_event.packed.webp.dvpl"),
     # france
     "D1": "france-Renault_D1.packed.webp.dvpl",
     "F73_M4A1_Revalorise": "france-Revalorise.packed.webp.dvpl",
@@ -186,6 +189,14 @@ def icon_key(filename: str) -> str:
 def base_name(filename: str) -> str:
     """图标文件 → 整文件名（去 `@2x` 与 `.packed.webp.dvpl`，含国家标签，原样大小写）。"""
     return filename.replace("@2x", "")[: -len(".packed.webp.dvpl")]
+
+
+def icon_alias_entries(key_index: dict, stem: str) -> list[dict]:
+    """Resolve verified aliases by their full filename, ignoring case and DPI suffix."""
+    aliases = ICON_ALIAS.get(stem, ())
+    names = (aliases,) if isinstance(aliases, str) else aliases
+    return [entry for name in names for entry in key_index.get(icon_key(name), ())
+            if base_name(entry["file"]).casefold() == base_name(name).casefold()]
 
 
 def _strip_extra(name: str) -> str:
@@ -477,10 +488,8 @@ def pick_icon(index: dict, stem: str, display: str, use_2x: bool, allow_small: b
     for src, k in (declared or []):
         table = by_name if src == "iconPath" else key_index
         got += [(e, src) for e in table.get(k, [])]
-    if stem in ICON_ALIAS:
-        # 别名**始终参与竞争**（手核表：确认为同车的基础档图标）——声明源可能只命中共车的
-        # 皮肤派生键或小图标（19985 / 64561 实测），此时别名的基础档必须能赢。
-        got += [(e, "alias") for e in key_index.get(icon_key(ICON_ALIAS[stem]), [])]
+    # 已核对的同车基础档别名始终参与排序。声明源有时只命中皮肤派生键或小图标。
+    got += [(e, "alias") for e in icon_alias_entries(key_index, stem)]
     if not got:
         for k in candidate_keys(stem):
             got += [(e, "heuristic") for e in key_index.get(k, [])]
@@ -658,7 +667,7 @@ def main() -> int:
     # 只校验**本次导出目标**的别名（部分客户端根/预览根没有全库图标；--all 时等价于全表校验）。
     target_stems = {stem for _, stem, _ in targets}
     bad_alias = [(s, f) for s, f in ICON_ALIAS.items()
-                 if s in target_stems and icon_key(f) not in key_index]
+                 if s in target_stems and not icon_alias_entries(key_index, s)]
     if bad_alias:
         for s, f in bad_alias:
             print(f"!! ICON_ALIAS 目标不存在于客户端: {s} -> {f}", file=sys.stderr)

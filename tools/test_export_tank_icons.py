@@ -53,6 +53,27 @@ def test_2x_missing_falls_back_to_1x() -> None:
     assert picked is not None and picked["file"] == "ussr-IS-7.packed.webp.dvpl"
 
 
+def test_cover_aliases_resolve_old_and_new_client_filenames() -> None:
+    cases = (
+        ("JagdTiger_SdKfz_185", "germany-JagdTiger8_8", "germany-G65_JagdTiger_SdKfz_185"),
+        ("JagdTiger_SdKfz_185_Snowstorm", "germany-JagdTiger8_8_Snowstorm",
+         "germany-G65_JagdTiger_SdKfz_185_Snowstorm"),
+        ("S01_Frankentank", "Frankentank_event", "germany-S01_Frankentank"),
+    )
+    for stem, legacy, modern in cases:
+        for filenames, expected in (
+            ([legacy], legacy),
+            ([modern.lower()], modern.lower()),
+            ([legacy, modern], modern),
+        ):
+            index = _index([name + "@2x.packed.webp.dvpl" for name in filenames])
+            picked = E.pick_icon(index, stem, "", True, False)
+            assert picked and picked["file"] == expected + "@2x.packed.webp.dvpl", (stem, picked)
+            assert picked["match_src"] == "alias", (stem, picked)
+        foreign = _index(["china-" + modern.split("-", 1)[1] + "@2x.packed.webp.dvpl"])
+        assert E.icon_alias_entries(foreign["key"], stem) == [], stem
+
+
 def test_build_index_registers_both_tiers_under_one_name() -> None:
     with tempfile.TemporaryDirectory() as td:
         ui = pathlib.Path(td) / "Gfx" / "UI"
@@ -90,6 +111,7 @@ def test_emit_crops_records_each_icon_own_canvas() -> None:
 def main() -> None:
     test_prefers_2x_when_present()
     test_2x_missing_falls_back_to_1x()
+    test_cover_aliases_resolve_old_and_new_client_filenames()
     test_build_index_registers_both_tiers_under_one_name()
     test_emit_crops_records_each_icon_own_canvas()
     print("export tank icons tests: PASS")

@@ -1024,6 +1024,7 @@ data/research/
 - **命令行模式**：
   - 全量：`python tools/export_research_loadout.py --out data/research --langs en,zh-Hans [--with-research-graph] [--tech-tree-extra <json>]`；
   - 预览车增量合并：`--game-data <预览 Data 根> --bridge data/preview_tank_id_bridge.json --modules-only --merge`（仅覆盖/新增 bridge 中车辆，保留其余既有车辆，写入每车 `gameVersion` 与 `meta.preview`）；
+  - 乘员技能资源路径取 `avatar.xml` 的 `icon/name`。OT12 没有该节点时读取 `lobbyIcon`，两个声明均缺失时记录缺图。
   - 仅物品/目录刷新：`--items-only`（只重写 `devices/consumables/provisions/consumables_default/camouflage/skills/params/strings` 与图标，不动 `modules/`）。
 - **分发边界**：全部**非图标数据**由 `scripts/export_asset_pack.py` 写入资产包 `research/**` 随 Alibaba asset origin 发布，WotbTools 经 assetProvider 读取（新增坦克/物品无需 WotbTools 发版）；**全局图标集**留在 WotbTools `common/research/icons/`。
 - **图标切图与 96×96 光学居中规则**：映射权威为客户端 UI 样式表 `bg-sprite`（装备读 `OptionalDevicesItemImage.style.yaml`，消耗品/补给读 `InventoryBigStyles.yaml` + `InventoryNormalStyles.yaml`，不按 `<icon>` 文件名猜）。裁切后取 alpha 内容框（技能图标取 `alpha>10` 可见内容框）等比缩放居中置入 **96×96 透明画布（内容区 84×84）**，必须用 `alpha_composite` 合成（禁用 `paste(img, pos, img)` 导致边缘 alpha² 裁偏），几何由 `tools/test_research_icons.py` 门禁锁定。缺图仅 `stereoscope`（登记于 `icons/manifest.json.missing`）。

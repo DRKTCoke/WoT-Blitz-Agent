@@ -9,8 +9,13 @@
 用法：python tools/test_research_icons.py
 """
 import pathlib
+import tempfile
+import unittest.mock
+import xml.etree.ElementTree as ET
 
 from PIL import Image
+
+import export_research_loadout as E
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 ICON_ROOT = ROOT / "data/research/icons"
@@ -41,7 +46,30 @@ def test_icon_canvas_and_alpha_bbox_centered():
     assert not bad, "off-center icons:\n" + "\n".join(bad)
 
 
+def test_skill_icons_use_the_declared_path_in_both_client_formats():
+    avatar = ET.fromstring("""<avatar><skills>
+        <old><icon><name>~res:/Gfx/old</name></icon></old>
+        <preview><lobbyIcon>~res:/Gfx/preview</lobbyIcon></preview>
+        <both><icon><name>~res:/Gfx/original</name></icon>
+            <lobbyIcon>~res:/Gfx/alternate</lobbyIcon></both>
+        <missing><effect>1</effect></missing>
+        </skills></avatar>""")
+    image = Image.new("RGBA", (2, 2), (255, 255, 255, 255))
+    with tempfile.TemporaryDirectory() as directory:
+        output = pathlib.Path(directory)
+        with (unittest.mock.patch.object(E, "SKILL_IDS", ("old", "preview", "both", "missing")),
+              unittest.mock.patch.object(E, "load_dvpl_xml", return_value=avatar),
+              unittest.mock.patch.object(E, "_load_sprite", return_value=image) as load_sprite):
+            result = E.export_skills(output, output, {})
+        assert [call.args[1] for call in load_sprite.call_args_list] == [
+            ["Gfx/old"], ["Gfx/preview"], ["Gfx/original"],
+        ]
+        assert result["missing"] == [{"kind": "skill-icon", "id": "missing"}]
+        assert sorted(path.stem for path in (output / "icons/skills").glob("*.webp")) == ["both", "old", "preview"]
+
+
 if __name__ == "__main__":
+    test_skill_icons_use_the_declared_path_in_both_client_formats()
     test_icon_canvas_and_alpha_bbox_centered()
     print("[ok] test_icon_canvas_and_alpha_bbox_centered")
     print("全部通过")
