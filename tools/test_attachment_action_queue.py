@@ -1,0 +1,147 @@
+"""Causal ordering and asset-independent regression cases for attachment graphs."""
+from pathlib import Path
+import unittest
+from unittest.mock import patch
+
+import numpy as np
+
+import export_tank_attachments  # Initialize the exporter tool paths.
+from attachment_action_queue import schedule_actions
+from attachment_preview_actions import Action, apply_attachment_preview, attachment_actions
+from attachment_preview_scenario import cosmetic_scenario_actions
+from export_attachment_particles import _nested_point_sprites
+
+
+def target(name):
+    return {"name": name, "components": {"0": {"comp.typename": "MotionComponent", "motion.filepath": name}}}
+
+
+def commands(*nodes):
+    result = {}
+    for key, kind, params in nodes:
+        result[key] = {"type": "Scenario" + kind + "Node", "node": params, "connections": {}}
+    return result
+
+
+def connect(nodes, a, out, b, pin):
+    for left, right, src, dst in [(a, b, out, pin), (b, a, pin, out)]:
+        edges = nodes[left]["connections"]
+        edges[str(len(edges))] = {"target": right, "pinIn": src, "pinOut": dst}
+
+
+def literal(kind, value):
+    return {"any.type": kind, "any.value": value}
+
+
+def fn(name, **defaults):
+    return {"scenarioFunctionNode.className": "Entity", "scenarioFunctionNode.functionName": name,
+            "defaults": defaults}
+
+
+class ActionGraphTests(unittest.TestCase):
+    def test_finish_causes_activation_then_another_finish_regardless_of_archive_order(self):
+        a, b = target("intro"), target("reaction")
+        switch = {"ssc.activeState": 0}
+        actions = [
+            Action((switch,), 8, "", .25, 1, 2, finish_owner=id(b)),
+            Action((b,), 6, "", .5, 1, activation=(id(switch), 1)),
+            Action((switch,), 8, "", 0, 1, 1, finish_owner=id(a)),
+            Action((a,), 6, "OnShoot", 1, 1),
+        ]
+        tracks, motion = {}, {}
+        with patch("export_attachment_motion.read_attachment_clip", return_value=(2., [])):
+            _, partial = apply_attachment_preview({}, actions, ("OnShoot",), source=Path("x.sc2"),
+                                                   switch_timelines=tracks, motion_starts=motion)
+        self.assertFalse(partial)
+        self.assertEqual(tracks[id(switch)], [(0., 0), (3., 1), (5.75, 2)])
+        self.assertEqual(motion[id(b)], [{"at": 3.5, "repeats": 1}])
+
+    def test_stop_cancels_only_its_own_callback_then_restart_can_finish(self):
+        a = target("start")
+        switch = {}
+        actions = [Action((switch,), 8, "", 0, 1, 0, finish_owner=id(a)),
+                   Action((a,), 6, "go", 0, 1), Action((a,), 7, "go", .5, 1),
+                   Action((a,), 6, "go", 1, 1)]
+        with patch("export_attachment_motion.read_attachment_clip", return_value=(2., [])):
+            rows, partial = schedule_actions(actions, ("go",), Path("x.sc2"), [])
+        self.assertFalse(partial)
+        self.assertEqual([(t, a.kind) for t, _, _, a in rows], [(0, 6), (.5, 7), (1, 6), (3, 8)])
+
+    def test_cyclic_activation_is_bounded_and_partial(self):
+        switch = {}
+        actions = [Action((switch,), 8, "", 0, 1, 0),
+                   Action((switch,), 8, "", 0, 1, 1, activation=(id(switch), 0)),
+                   Action((switch,), 8, "", 0, 1, 0, activation=(id(switch), 1))]
+        rows, partial = schedule_actions(actions, (), None, [])
+        self.assertTrue(partial)
+        self.assertEqual(len(rows), 3)
+
+    def test_typed_assignment_boolean_branch_and_stop_are_one_transaction(self):
+        nodes = commands(
+            ("event", "Event", {"ScenarioEventNode.eventName": "Custom",
+                               "defaults": {"Event Name": literal("String", "OnShoot")}}),
+            ("set", "SetVar", {"scenarioSetVarNode.varPath": "b", "defaults": {"set": literal("bool", False)}}),
+            ("get", "GetVar", {"scenarioGetVarNode.varPath": "b"}),
+            ("not", "Function", {"scenarioFunctionNode.className": "bool", "scenarioFunctionNode.functionName": "Not"}),
+            ("branch", "Branch", {}), ("stop", "Function", fn("StopAnimation")),
+            ("self", "SceneInfo", {"scenarioSceneInfoNode.infoKind": "GetCurrentEntity"}))
+        for edge in [("event", "event", "set", "exec"), ("set", "exit", "branch", "exec"),
+                     ("get", "value", "not", "a"), ("not", "result", "branch", "condition"),
+                     ("branch", "true", "stop", "exec"), ("self", "entity", "stop", "entity")]:
+            connect(nodes, *edge)
+        actor = target("actor")
+        actor["components"]["1"] = {"comp.typename": "ScenarioComponent", "scenario.scriptId": "x"}
+        script = {"nodes": nodes, "variables": {"b": literal("bool", True)}}
+        scene = {"#hierarchy": [actor], "#sceneComponents": {"0": {"ssc.scripts": {"x": script}}}}
+        self.assertEqual(cosmetic_scenario_actions(scene, ("OnShoot",)), ([("OnShoot", 7, actor, 0, None)], set()))
+        nodes["set"]["node"]["defaults"]["set"] = literal("int64", 0)
+        self.assertEqual(cosmetic_scenario_actions(scene, ("OnShoot",)), ([], {"OnShoot"}))
+
+    def test_spherical_children_keep_per_birth_origins_and_reject_unsupported_siblings(self):
+        lod = [True, True, True, False]
+        child = {"layerType": "particles", "isSingle": False, "inheritPosition": False, "endTime": .5,
+                 "spritePath": "child", "activeLODS": lod}
+        parent = {"activeLODS": lod, "number": 2, "life": 1., "velocity": 2., "size3d": [2., 3., 1.],
+                  "startTime": 0., "endTime": 1., "innerEmitter": {"type": 4, "layers": [child]}}
+        output = []
+        def bake():
+            output.clear()
+            with patch("export_map_ambient_sprites._battle_one_shot_layer",
+                       return_value=({"size": [1., 1.], "sizeVariation": [0., 0.]}, True)):
+                return _nested_point_sprites(parent, {"type": 0, "emissionVector": [0, 0, 1]}, np.eye(4),
+                                             np.zeros(3), 1., 2., 5., lambda p: (7, [[0, 0, 1, 1]]),
+                                             rate_rows=output)
+        self.assertEqual(bake(), ([], True))
+        self.assertEqual([r["offset"] for r in output], [5.5, 6.])
+        self.assertEqual(output[0]["size"], [2, 3])
+        self.assertEqual(len(output[0]["parentPath"]), 60)
+        self.assertAlmostEqual(output[0]["parentPath"][-1][2], 59 * 2 / 60)
+        parent["innerEmitter"]["layers"].append({**child, "inheritPosition": True})
+        self.assertEqual(bake(), ([], False))
+        self.assertEqual(len(output), 2)
+
+    def test_inactive_state_listens_for_activation_without_firing_at_entry(self):
+        nodes = commands(
+            ("event", "Event", {"ScenarioEventNode.eventName": "State Activated",
+                               "defaults": {"State": literal("int64", 1)}}),
+            ("current", "SceneInfo", {"scenarioSceneInfoNode.infoKind": "GetCurrentEntity"}),
+            ("find", "Function", fn("FindChildByPath", path=literal("String", "flash"))),
+            ("start", "Function", fn("StartParticles", **{"repeats": literal("int64", 1),
+                                                          "stop when empty": literal("bool", False)})))
+        connect(nodes, "event", "event", "start", "exec")
+        connect(nodes, "current", "entity", "find", "entity")
+        connect(nodes, "find", "result", "start", "entity")
+        switch = {"comp.typename": "StateSwitcherComponent", "ssc.activeState": 0,
+                  "ssc.state0": "off", "ssc.state1": "on"}
+        effect = {"name": "flash", "components": {"0": {"comp.typename": "ParticleEffectComponent"}}}
+        owner = {"name": "actor", "#hierarchy": [effect], "components": {
+            "0": switch, "1": {"comp.typename": "ScenarioComponent", "scenario.scriptId": "script"}}}
+        scene = {"#hierarchy": [owner], "#sceneComponents": {
+            "0": {"ssc.scripts": {"script": {"nodes": nodes}}}}}
+        actions, pending = attachment_actions(scene)
+        self.assertFalse(pending)
+        self.assertEqual(apply_attachment_preview(scene, actions, ("State Activated",))[0][id(effect)], None)
+        actions.append(Action((switch,), 8, "OnShoot", 0, 1, 1))
+        starts, partial = apply_attachment_preview(scene, actions, ("OnShoot",))
+        self.assertFalse(partial)
+        self.assertEqual(starts[id(effect)].repeats, 1)

@@ -239,16 +239,17 @@ def export_attachment_part(root: Path, out: Path, path: str) -> dict:
             once = [Path(r["motion"]).name for r in stats["attachmentSkins"] if motions[r["entity"]] == 1]
             extras = {**(extras or {}), "wotbAttachmentOnce": once}
         joint_nodes = {record["sourceEntity"]: record["joints"] for record in stats.get("attachmentSkins", ())}
-        mesh_particles, stripes = [], []
+        mesh_particles, stripes, rates = [], [], []
         particles, sprites, particle_stats = export_attachment_particles(
             scene, source, glb, root, effect_starts=effect_starts, joint_nodes=joint_nodes,
             motion_starts=motion_starts,
             mesh_entries=mesh_particles, allow_legacy_approximation=direct,
-            branch_nodes=stats.get("attachmentParticleBranches"), stripe_entries=stripes)
-        if not (roots or particles or sprites or mesh_particles or stripes) and state is None:
+            branch_nodes=stats.get("attachmentParticleBranches"), stripe_entries=stripes,
+            nested_rate_entries=rates)
+        if not (roots or particles or sprites or mesh_particles or stripes or rates) and state is None:
             raise ValueError(f"No drawable geometry or supported particle layers: {particle_stats}")
         if (direct and state not in (None, "garage", "battle", "destroyed")
-                and not (roots or particles or sprites or mesh_particles or stripes or action_partial or particle_stats)):
+                and not (roots or particles or sprites or mesh_particles or stripes or rates or action_partial or particle_stats)):
             # A user event declared only in another switch branch does not
             # create a preview in the current context. Keep failed exports
             # visible through their diagnostics rather than presenting them as
@@ -264,6 +265,8 @@ def export_attachment_part(root: Path, out: Path, path: str) -> dict:
             extras = {**(extras or {}), "ambientMeshParticles": mesh_particles}
         if stripes:
             extras = {**(extras or {}), "attachmentStripes": stripes}
+        if rates:
+            extras = {**(extras or {}), "wotbNestedRates": {"schema": 1, "layers": rates}}
         partial = action_partial or any(count for key, count in particle_stats.items() if not key.startswith("rendered"))
         variants.append({"scene": len(scenes), "partial": partial})
         scenes.append(glb.preview_scene(roots, extras, first_animation) if len(states) > 1

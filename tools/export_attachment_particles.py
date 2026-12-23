@@ -1198,13 +1198,36 @@ def _stripe_parent(layer, emitter):
             "lodMask": layer["activeLODS"]}
 
 
+def _nested_rate(child, inner, parent, life, read_atlas):
+    """A finite free particle keeps the parent position at birth, not at draw time."""
+    from export_map_ambient_sprites import _battle_one_shot_layer
+
+    if (child.get("layerType") != "particles" or child.get("isSingle") is not False
+            or child.get("isLooped") or child.get("inheritPosition") is not False
+            or child.get("inheritChangesRotation") or child.get("inheritChangesScale")
+            or child.get("applyGlobalForces") or child.get("simplifiedForces")
+            or child.get("activeLODS") != parent.get("activeLODS") or child.get("enableFog")
+            or not isinstance(child.get("spritePath"), str)):
+        return None
+    row, rate = _battle_one_shot_layer(child, inner, life)
+    if not rate or not row or row.get("stretchVelocity") or child["endTime"] > life:
+        return None
+    # A wind track must not conceal an unrepresentable drag or gravity curve.
+    active = [f for f in child.get("forces") or [] if f.get("forceIsActive") is not False]
+    if len(active) != sum(len(row.get(k, ())) for k in ("constantForces", "frequencyWinds")):
+        return None
+    texture, frames = read_atlas(child["spritePath"])
+    return {**row, "particles": True, "texture": texture, "frames": frames}
+
+
 def _nested_point_sprites(layer, emitter, transform, position, scale, duration, offset, read_atlas, *,
-                          socket_pose=None):
+                          socket_pose=None, rate_rows=None):
     """Propagate the finite parent trajectory into its inherited single sprites."""
     inner = layer.get("innerEmitter")
     direction = emitter.get("emissionVector")
     rotation = _emission_quat(direction)
-    if (not isinstance(inner, dict) or emitter.get("type") != 0 or inner.get("type") != 0
+    sphere = rate_rows is not None and isinstance(inner, dict) and inner.get("type") == 4
+    if (not isinstance(inner, dict) or emitter.get("type") != 0 or (inner.get("type") != 0 and not sphere)
             or rotation is None or emitter.get("shortEffect") or inner.get("shortEffect")
             or emitter.get("emissionVelocityVector") or layer.get("isLooped")
             or any(layer.get(key) for key in ("lifeVariation", "numberVariation", "sizeOverLife3ds",
@@ -1249,8 +1272,19 @@ def _nested_point_sprites(layer, emitter, transform, position, scale, duration, 
         return [], False
     rows, complete = [], True
     children = []
+    rates = []
     for child in inner.get("layers", []):
         if child.get("isDisabled"):
+            continue
+        if sphere:
+            try:
+                rate_row = _nested_rate(child, inner, layer, life, read_atlas)
+            except (KeyError, TypeError, OSError, ValueError, UnicodeError):
+                rate_row = None
+            if rate_row is not None:
+                rates.append(rate_row)
+            else:
+                complete = False
             continue
         path = child.get("spritePath")
         if (not isinstance(path, str) or child.get("inheritPosition") is not True
@@ -1302,6 +1336,13 @@ def _nested_point_sprites(layer, emitter, transform, position, scale, duration, 
                         else:
                             velocity[2] -= power[0]
             keys.append(motion.tolist())
+        for rate_row in rates:
+            # The parent is retired before its last step. Children can outlive it.
+            rate_rows.append({**rate_row, "position": origin.tolist(), "offset": offset + birth,
+                              "duration": life, "parentPath": keys[:math.ceil(life / step)],
+                              "size": [x * y for x, y in zip(rate_row["size"], size_factor[:2], strict=True)],
+                              "sizeVariation": [x * y for x, y in
+                                                zip(rate_row["sizeVariation"], size_factor[:2], strict=True)]})
         for child, texture, frames in children:
             entry = _sprite_entry(child, inner, origin, None, texture, frames, duration, offset + birth, scale,
                                   native_life=True)
@@ -1555,6 +1596,7 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                                 *, initial_transform=None, track_pose=False, effect_starts=None,
                                 allow_legacy_approximation=False, static_preview=False,
                                 motion_starts=None,
+                                nested_rate_entries: list[dict] | None = None,
                                 joint_nodes: dict[int, dict[str, int]] | None = None,
                                 mesh_entries: list[dict] | None = None,
                                 branch_nodes: dict[int, int] | None = None,
@@ -1734,17 +1776,18 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                             continue
                 if layer.get("layerType") == "superEmitter":
                     nested_rows, complete = [], False
+                    rates = [] if nested_rate_entries is not None and repeats is not None and 0 < repeats <= 64 else None
                     if joint is None and anchor is None and not start_from:
                         delay = preview.delay if preview is not None else preview_delay
-                        if not socket_bound:
+                        if not socket_bound and not (rates is not None and (layer.get("innerEmitter") or {}).get("type") == 4):
                             nested_rows, complete = _nested_point_sprites(
                                 layer, emitter, m, position, scale, duration, delay, read_atlas)
-                        elif socket is not None and repeats is not None:
+                        elif (not socket_bound or socket is not None) and repeats is not None and 0 < repeats <= 64:
                             complete = True
                             for cycle in range(repeats):
                                 rows, full = _nested_point_sprites(
                                     layer, emitter, m, position, scale, duration, delay + cycle * duration,
-                                    read_atlas, socket_pose=emitter_pose)
+                                    read_atlas, socket_pose=emitter_pose if socket_bound else None, rate_rows=rates)
                                 nested_rows.extend(rows)
                                 complete &= full
                     for row in nested_rows:
@@ -1762,6 +1805,15 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                         extras.setdefault("ambientSprites", []).extend(nested_rows)
                     if nested_rows:
                         stats["rendered_nested_sprite"] += len(nested_rows)
+                    if rates:
+                        if lod is not None:
+                            for row in rates:
+                                row["lod"] = {"distances": lod, "active": active}
+                        if extras is None:
+                            nested_rate_entries.extend(rates)
+                        else:
+                            extras.setdefault("wotbNestedRates", {"schema": 1, "layers": []})["layers"].extend(rates)
+                        stats["rendered_nested_rate"] += len(rates)
                     if not complete:
                         stats["unsupported_nested_emitter"] += 1
                     continue

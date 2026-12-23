@@ -8,6 +8,7 @@ from export_tank_glb import entity_components, nested
 from export_tank_camouflage import visit
 from export_attachment_particles import EffectStart
 from attachment_preview_scenario import cosmetic_scenario_actions
+from attachment_action_queue import schedule_actions
 
 
 # User-event ids as stored in the ActionComponent archive. A preview always
@@ -146,7 +147,7 @@ def attachment_actions(scene: dict, *, report_unsupported: bool = False) -> tupl
             completion = (trigger in (3, 8) and kind == 8 and "MotionComponent" in components)
             if trigger == 11 and switch and type(state) is int and state >= 0 and switch.get(f"ssc.state{state}"):
                 activation = (id(switch), state)
-                if kind not in (1, 4, 6, 7):
+                if kind not in (1, 4, 6, 7, 8):
                     pending.add(event)
                     continue
             if ((trigger not in (1, 2) and activation is None and not completion) or (trigger == 2 and not event)
@@ -181,7 +182,7 @@ def attachment_actions(scene: dict, *, report_unsupported: bool = False) -> tupl
                     pending.add(event)
                     continue
                 actions.append(Action((switch,), kind, event, delay, repeats, index, owner=id(owner),
-                                      finish_owner=id(owner) if completion else None))
+                                      activation=activation, finish_owner=id(owner) if completion else None))
             elif kind in (6, 7):
                 if "MotionComponent" in entity_components(target):
                     actions.append(Action((target,), kind, event, delay, repeats, owner=id(owner),
@@ -205,11 +206,12 @@ def attachment_actions(scene: dict, *, report_unsupported: bool = False) -> tupl
         dict.fromkeys(event for group in PREVIEW_EVENTS.values() for event in group)))
     pending.update(scenario_pending)
     for event, kind, target, value, activation in commands:
-        action = Action((target,), kind, event, 0, value if kind == 6 else -1,
-                        switch_index=value if kind == 8 else None)
-        actions.append(action)
-        if activation is not None and kind == 6:
-            actions.append(Action((target,), kind, "", 0, value, activation=activation))
+        repeats = value if kind in (1, 6) else -1
+        index = value if kind == 8 else None
+        if event is not None:
+            actions.append(Action((target,), kind, event, 0, repeats, switch_index=index))
+        if activation is not None:
+            actions.append(Action((target,), kind, "", 0, repeats, switch_index=index, activation=activation))
     return actions, pending
 
 
@@ -220,72 +222,12 @@ def apply_attachment_preview(scene: dict, actions: list[Action], events: tuple[s
     controlled = {id(node) for action in actions if action.kind == 1 for node in action.targets}
     starts = {id(node): None if id(node) in controlled else 0.0 for node, c, _ in visit(scene)
               if "ParticleEffectComponent" in c}
-    partial = False
-    selected = []
-
-    def collect(event, at, order, ancestry=(), owner=None):
-        nonlocal partial
-        for parent_owner, parent_event, parent_time in ancestry:
-            if parent_event != event or (parent_owner is not None and parent_owner != owner):
-                continue
-            participants = {action.owner for action in actions if action.event == event}
-            if (particle_loop_times is not None and parent_time == 0 and at > 0
-                    and participants == {owner} and not particle_loop_times):
-                particle_loop_times.append(at)
-            else:
-                partial = True
-            return
-        for index, action in enumerate(actions):
-            if (action.activation is not None or action.finish_owner is not None or action.event != event
-                    or (owner is not None and action.owner != owner)):
-                continue
-            time = at + action.delay
-            if action.relay:
-                collect(action.relay, time, order, (*ancestry, (owner, event, at)), action.owner)
-            elif not action.ambiguous:
-                selected.append((time, order, index, action))
-                if action.kind == 8:
-                    for activation_index, activated in enumerate(actions):
-                        if not activated.ambiguous and activated.activation == (id(action.targets[0]), action.switch_index):
-                            selected.append((time + activated.delay, order, activation_index, activated))
-
-    for order, event in enumerate(dict.fromkeys(("", *events))):
-        collect(event, 0, order)
-    callbacks = [action for action in actions if action.finish_owner is not None]
-    if callbacks:
-        from export_attachment_motion import read_attachment_clip
-
-        for callback in callbacks:
-            cues = [(time, order, index, action, target) for time, order, index, action in selected
-                    if action.kind in (6, 7) for target in action.targets if id(target) == callback.finish_owner]
-            if not cues:
-                continue
-            time, order, index, action, target = cues[0]
-            motion = entity_components(target)["MotionComponent"]
-            if (source is None or len(cues) != 1 or action.kind != 6 or action.repeats != 1
-                    or motion.get("motion.playbackRate", 1.0) != 1.0):
-                partial = True
-                continue
-            try:
-                path = source.parent / (motion["motion.filepath"] + ".dvpl")
-                duration, _ = read_attachment_clip(path)
-            except (KeyError, OSError, ValueError):
-                partial = True
-                continue
-            at = time + duration + callback.delay
-            if any(other.kind == 8 and other.targets[0] is callback.targets[0]
-                   and time < other_time < at for other_time, _, _, other in selected):
-                partial = True
-                continue
-            selected.append((at, order, index, callback))
-            for activation_index, activated in enumerate(actions):
-                if not activated.ambiguous and activated.activation == (id(callback.targets[0]), callback.switch_index):
-                    selected.append((at + activated.delay, order, activation_index, activated))
+    selected, partial = schedule_actions(actions, events, source, particle_loop_times)
     if motion_starts is not None:
         motion_starts.update((id(target), []) for action in actions if action.kind in (6, 7) for target in action.targets)
     roots = list(nested(scene))
     root_switch = entity_components(roots[0]).get("StateSwitcherComponent") if len(roots) == 1 else None
-    for time, _, _, action in sorted(selected, key=lambda row: row[:3]):
+    for time, _, _, action in selected:
         for target in action.targets:
             if action.kind == 1:
                 start = EffectStart(time, action.repeats == 1, None if action.repeats < 1 else action.repeats)
