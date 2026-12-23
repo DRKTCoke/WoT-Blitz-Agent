@@ -202,8 +202,12 @@ def attachment_actions(scene: dict, *, report_unsupported: bool = False) -> tupl
                     actions.append(Action(effects, kind, event, delay, repeats, owner=id(owner), activation=activation))
                 else:
                     pending.add(event)
+    finishes = []
     commands, scenario_pending = cosmetic_scenario_actions(scene, tuple(
-        dict.fromkeys(event for group in PREVIEW_EVENTS.values() for event in group)))
+        dict.fromkeys(event for group in PREVIEW_EVENTS.values() for event in group)), finishes=finishes)
+    for owner, switch, index in finishes:
+        if not any(a.finish_owner == owner and a.targets[0] is switch and a.switch_index == index for a in actions):
+            actions.append(Action((switch,), 8, "", 0., -1, switch_index=index, finish_owner=owner))
     pending.update(scenario_pending)
     for event, kind, target, value, activation in commands:
         repeats = value if kind in (1, 6) else -1

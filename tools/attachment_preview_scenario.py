@@ -5,7 +5,7 @@ from export_tank_camouflage import visit
 from export_tank_glb import entity_components, nested, state_keep_children
 
 
-def cosmetic_scenario_actions(scene: dict, events: tuple[str, ...]):
+def cosmetic_scenario_actions(scene: dict, events: tuple[str, ...], *, finishes=None):
     """Return direct state/motion commands and events with unsupported graphs."""
     scripts = {key: script for component in scene.get("#sceneComponents", {}).values()
                if isinstance(component, dict) for key, script in component.get("ssc.scripts", {}).items()}
@@ -28,6 +28,19 @@ def cosmetic_scenario_actions(scene: dict, events: tuple[str, ...]):
             event = entry["node"].get("ScenarioEventNode.eventName")
             defaults = entry["node"].get("defaults", {})
             activation = None
+            if event in ("Motion Fragment Stop", "Motion Sequence Stop"):
+                # Only compile unconditional state returns. Runtime conditions
+                # cannot be decided from the original scene's visibility.
+                if finishes is None or "MotionComponent" not in components:
+                    continue
+                try:
+                    result = _commands(nodes, owner, entry, alarm=False, static_finish=True, **context)
+                except (KeyError, ValueError, TypeError, RecursionError):
+                    continue
+                if len(result) == 1 and result[0][0] == 8:
+                    _, switch, index = result[0]
+                    finishes.append((id(owner), switch, index))
+                continue
             if event == "Added":
                 name = ""
             elif event == "Custom":
@@ -64,9 +77,10 @@ def cosmetic_scenario_actions(scene: dict, events: tuple[str, ...]):
     return commands, pending
 
 
-def _commands(nodes: dict, owner: dict, entry: dict, *, alarm: bool, parents=None, variables=None, activation=None):
-    # Values are local to a single preview event, never shared by instances.
-    assigned = {}
+def _commands(nodes: dict, owner: dict, entry: dict, *, alarm: bool, parents=None, variables=None,
+              activation=None, execution=None, static_finish=False):
+    # Isolated previews cannot borrow values from previous events.
+    assigned = {} if execution is None else execution.assigned
     variables = variables or {}
     parents = parents or {}
 
@@ -83,7 +97,7 @@ def _commands(nodes: dict, owner: dict, entry: dict, *, alarm: bool, parents=Non
         declared = variables[name]
         if declared["any.type"] != kind:
             raise ValueError("Mismatched Scenario variable type")
-        if name not in assigned and any(n.get("node", {}).get("scenarioSetVarNode.varPath") == name
+        if execution is None and name not in assigned and any(n.get("node", {}).get("scenarioSetVarNode.varPath") == name
                                         for n in nodes.values()):
             raise ValueError("Variable depends on previous graph execution")
         return assigned[name] if name in assigned else declared["any.value"]
@@ -92,6 +106,10 @@ def _commands(nodes: dict, owner: dict, entry: dict, *, alarm: bool, parents=Non
         sources = links(node, pin)
         if sources:
             ref, = sources
+            if static_finish:
+                raise ValueError("Dynamic finish parameter")
+            if execution is not None:
+                return execution.read(ref, kind, literal)
             if ref["type"] != "ScenarioGetVarNode":
                 raise ValueError(f"Unsupported Scenario input {pin}")
             return variable(ref, kind)
@@ -115,19 +133,26 @@ def _commands(nodes: dict, owner: dict, entry: dict, *, alarm: bool, parents=Non
         if node["type"] == "ScenarioGetMemberNode" and (
                 node["node"].get("scenarioGetMemberNode.className") == "Entity"
                 and node["node"].get("scenarioGetMemberNode.fieldName") == "parent"):
-            return parents[id(entity(input_node(node, "object")))]
+            parent = parents.get(id(entity(input_node(node, "object"))))
+            if parent is None:
+                raise ValueError("missing external parent entity")
+            return parent
         if function(node) in ("FindChildByName", "FindChildByPath"):
             root = entity(input_node(node, "entity"))
             if function(node) == "FindChildByName":
                 name = literal(node, "name", "String")
-                found, = (child for child, _, _ in visit(root) if child.get("name") == name)
+                matches = [child for child, _, _ in visit(root) if child.get("name") == name]
             else:
                 name = literal(node, "path", "String")
-                found, = (child for child in nested(root) if child.get("name") == name)
-            return found
+                matches = [child for child in nested(root) if child.get("name") == name]
+            if len(matches) != 1:
+                raise ValueError(f"missing or ambiguous child {name}")
+            return matches[0]
         raise ValueError("Unsupported Scenario entity reference")
 
-    overrides = dict([activation]) if activation else {}
+    overrides = {} if execution is None else execution.switches
+    if activation:
+        overrides[activation[0]] = activation[1]
 
     root = owner
     while id(root) in parents:
@@ -170,6 +195,8 @@ def _commands(nodes: dict, owner: dict, entry: dict, *, alarm: bool, parents=Non
             if op in ("Or", "And"):
                 b = boolean(input_node(node, "b"), path)
                 return (a or b) if op == "Or" else (a and b)
+        if execution is not None and node["type"] == "ScenarioFunctionNode":
+            return execution.read(node, "bool", literal)
         raise ValueError("Unsupported Scenario branch condition")
 
     evaluated = {}
@@ -178,7 +205,7 @@ def _commands(nodes: dict, owner: dict, entry: dict, *, alarm: bool, parents=Non
         evaluated.clear()
         condition = input_node(node, "condition")
         data = condition["node"]
-        if entry["node"].get("ScenarioEventNode.eventName") == "Alarm Clock" and (
+        if execution is None and entry["node"].get("ScenarioEventNode.eventName") == "Alarm Clock" and (
                 condition["type"] == "ScenarioFunctionNode"
                 and data.get("scenarioFunctionNode.className") == "int64"
                 and data.get("scenarioFunctionNode.functionName") == "=="):
@@ -191,7 +218,7 @@ def _commands(nodes: dict, owner: dict, entry: dict, *, alarm: bool, parents=Non
                 return "true" if alarm else "false"
         return "true" if boolean(condition) else "false"
 
-    result = []
+    result = [] if execution is None else execution.commands
     seen = set()
     queue = links(entry, "event", "exec")
     while queue:
@@ -199,8 +226,14 @@ def _commands(nodes: dict, owner: dict, entry: dict, *, alarm: bool, parents=Non
         if id(node) in seen:
             raise ValueError("Cyclic or converging Scenario execution")
         seen.add(id(node))
+        if static_finish and function(node) != "ActivateState":
+            raise ValueError("Conditional finish")
         if node["type"] == "ScenarioBranchNode":
             queue[0:0] = links(node, branch(node), "exec")
+            continue
+        if execution is not None and node["type"] == "ScenarioSetAlarmClockNode":
+            execution.alarm(entity(input_node(node, "entity")), literal(node, "delay", "float32"))
+            queue[0:0] = links(node, "exit", "exec")
             continue
         if node["type"] == "ScenarioSetAlarmClockNode" and not links(node, "exit", "exec"):
             # An isolated state preview has a single time origin.
@@ -212,9 +245,16 @@ def _commands(nodes: dict, owner: dict, entry: dict, *, alarm: bool, parents=Non
             if type(value) is not {"bool": bool, "int64": int}[kind]:
                 raise ValueError("Invalid Scenario assignment")
             assigned[name] = value
+            if execution is not None:
+                execution.remember(node, value)
             queue[0:0] = links(node, "exit", "exec")
             continue
         kind = function(node)
+        if execution is not None and kind in ("MotionUpdateSpeed", "MotionSetFrame", "TriggerCustomEvent", "RotateAroundAxis"):
+            target = entity(input_node(node, "self" if kind == "RotateAroundAxis" else "entity"))
+            execution.control(kind, target, node, literal)
+            queue[0:0] = links(node, "exit", "exec")
+            continue
         if kind not in ("ActivateState", "StartAnimation", "StopAnimation", "StartParticles"):
             raise ValueError("Unsupported Scenario command")
         target = entity(input_node(node, "entity"))
@@ -224,7 +264,10 @@ def _commands(nodes: dict, owner: dict, entry: dict, *, alarm: bool, parents=Non
             switch = components["StateSwitcherComponent"]
             if type(value) is not int or (value != -1 and switch.get(f"ssc.state{value}") is None):
                 raise ValueError("Invalid Scenario switch index")
+            changed = overrides.get(id(switch), switch.get("ssc.activeState")) != value
             overrides[id(switch)] = value
+            if execution is not None and changed:
+                execution.activate(target, value)
             result.append((8, switch, value))
         elif kind == "StopAnimation":
             if "MotionComponent" not in components:
