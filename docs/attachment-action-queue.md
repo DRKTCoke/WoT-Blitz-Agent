@@ -77,6 +77,7 @@ python tools/attachment_scenario_trace.py <scene.sc2.json> <events.json> --effec
 ### 嵌套发射和动画归属
 
 - `wotbNestedRates` 的一层只使用 `parentPath` 或 `parentBurst` 中的一种。后者保留最多 128 个球形父粒子的出生时刻、模型空间位置与速度、旋转、尺寸和寿命，附带父尺寸曲线及按序力场。仅接受有姿态依据的有限窗口。消费端按 60 Hz 更新到父寿命前的最后一步，再在自由子粒子出生时采样。单粒子仅在上一颗死亡且出生窗尚未关闭时补发。普通子粒子的发射余量不跨父实例共享。
+- 对没有速率变化、发射区间短于整个周期且同一槽位不会跨周期重叠的非循环层，即使效果无限重复也写入 `spawnWindow`。每个周期只为出生窗内的粒子分配槽位。WGC 53TP 的示例使用每秒 22 或 23 颗、出生窗 0.1 秒、寿命 10000 秒，每层两个槽位。不能把整个粒子寿命当作连续发射时间。
 - `numberDistanceVariation` 在 `0x70e62a` 至 `0x70e687` 乘以父粒子步进距离，加入发射余量后取整。当前仅接入独立按距离发射的球形子层，声明 `count=0` 与正的 `distanceRate`。不随静止时间增发。湍流频率的粒子寿命曲线使用 `turbulenceCurve`。雪炮环境雾保留 `unsupported_nested_fog`。
 - `stripeLifetime` 是每个拖尾顶点的寿命。字段映射在 `0xb71f3b`，创建顶点时无曲线的分支 `0x710343` 使用 1 秒，`0x710416` 写入，`0x71058a` 和 `0x710853` 分别用于归一化和淘汰。缺省、显式非法值和子粒子自身寿命分开处理。尾端速度使用出生时采样的骨骼朝向。世界挂点可以有正的均匀缩放，但关闭缩放继承的居中发射器只采用其位置和旋转。
 - `wotbPathStripes` 的 `socketHead` 记录单次零发射功率的点发射器。尾端不继承位移。朝向位 1 和 32 同时设置时分别绘制，参照 [DAVA 的条带基向量枚举](https://github.com/the-tuxedo-cat/dava.engine/blob/31625a6ae5f66c372089cbc436ed850102366154/Sources/Internal/Particles/ParticleRenderObject.cpp#L482-L536)。`flight` 记录有限球形父轨迹初值，`widthSamples` 保留预览用的逐步宽度，`scrollCurve` 按归一化子寿命积分。依据 `0x4c8fc0` 至 `0x4c9064`，仅处理两键、左键模式 4 的受限正态分布。线性插值中心和跨度，标准差为跨度的六分之一，截断到中心上下半个跨度。纵向滚动速度乘时间步累加，见 `0x71054d` 至 `0x710580`。

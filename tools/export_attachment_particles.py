@@ -1779,6 +1779,28 @@ def _particle_joint_bindings(scene: dict, joints_by_entity: dict[int, dict[str, 
     return bindings
 
 
+def _rate_window(entry, layer, repeats, segmented):
+    """A short emission period can be independent of a long effect or particle life."""
+    if repeats is None and not segmented and (layer.get("isLooped") is not False or "endTime" not in layer):
+        return
+    start = layer.get("startTime", 0.)
+    end = min(layer.get("endTime", entry["duration"]), entry["duration"])
+    life = entry["life"] + entry["lifeVariation"]
+    if repeats is not None:
+        entry["repeatCount"] = repeats
+    elif not segmented:
+        # An indefinitely repeating effect can still have a non-looping
+        # layer. Reuse its slots only if they expire before their next birth.
+        if (entry.get("countVariation")
+                or not 0 <= start < end < entry["duration"] or life > entry["duration"]
+                or (end - start) * entry["count"] < 1):
+            return
+    if 0 < end - start <= life:
+        entry["spawnWindow"] = [float(start), float(end)]
+    elif repeats is not None and end > start:
+        entry["birthWindow"] = [float(start), float(end)]
+
+
 def _finite_spawn_windows(entry: dict) -> list[dict]:
     """Give overlapping finite bursts independent particle lifetimes."""
     window, repeats = entry.get("spawnWindow"), entry.get("repeatCount")
@@ -2434,20 +2456,9 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                 }
                 if segments is not None:
                     entry["alphaSegments"] = segments
-                    start = layer.get("startTime", 0.0)
-                    end = min(layer["endTime"], duration)
-                    if 0 < end - start <= entry["life"] + entry["lifeVariation"]:
-                        entry["spawnWindow"] = [float(start), float(end)]
                     if used_relaxed and layer.get("forces") and not render_layer.get("forces"):
                         stats["approximate_particle_forces"] += 1
-                if repeats is not None:
-                    entry["repeatCount"] = repeats
-                    start = layer.get("startTime", 0.0)
-                    end = min(layer["endTime"], duration)
-                    if 0 < end - start <= entry["life"] + entry["lifeVariation"]:
-                        entry["spawnWindow"] = [float(start), float(end)]
-                    elif end > start:
-                        entry["birthWindow"] = [float(start), float(end)]
+                _rate_window(entry, layer, repeats, segments is not None)
                 if start_from:
                     entry["prewarm"] = start_from
                 if soft_slope is not None:

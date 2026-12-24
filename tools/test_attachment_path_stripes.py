@@ -9,6 +9,21 @@ from export_attachment_particles import _nested_point_sprites, _nested_rate, _so
 
 
 class NestedPathTests(unittest.TestCase):
+    def test_short_birth_window_is_not_expanded_to_the_entire_particle_life(self):
+        from export_attachment_particles import _rate_window
+        layer = {"layerType": "particles", "startTime": 0., "endTime": .1, "isLooped": False}
+        entry = {"duration": 10000., "life": 10000., "lifeVariation": 0., "count": 22., "countVariation": 0.}
+        _rate_window(entry, layer, None, False)
+        self.assertEqual(entry.pop("spawnWindow"), [0., .1])
+        self.assertNotIn("repeatCount", entry)
+        for bad in [{"isLooped": True}, {"startTime": .5}, {"endTime": 10000.}]:
+            _rate_window(entry, {**layer, **bad}, None, False)
+            self.assertNotIn("spawnWindow", entry)
+        expanded = {**entry, "life": .05}
+        _rate_window(expanded, layer, 3, False)
+        self.assertEqual(expanded["birthWindow"], [0., .1])
+        self.assertEqual(expanded["repeatCount"], 3)
+
     def setUp(self):
         self.lod = [True, True, True, False]
         self.child = dict(layerType="particlesStripe", name="trail", activeLODS=self.lod,
