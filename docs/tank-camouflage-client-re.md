@@ -153,7 +153,7 @@ python tools/export_tank_camouflage.py --runtime-from <full-out-dir> --out <runt
 
 ### 涂装预设的状态动画
 
-动作调度与有限父轨迹的导出边界见[动作链和球形子发射器](attachment-action-queue.md)。
+动作调度、命名宿主信号、动作 13 至 15、材质透明度和嵌套发射层的导出边界见[动作链和球形子发射器](attachment-action-queue.md)。当前导出器单独处理 `hangarOnly` 挂点，按场景隔离状态。下文不同客户端版本的覆盖数字是当时的测量记录。
 
 传奇涂装同时读取车辆主场景和预设通过 `customEntities` 实际挂载的场景。两者共用挂件的
 `ActionComponent` 事件解释。预览可用状态由已解析动作声明，带状态的预设有 `garage` 和

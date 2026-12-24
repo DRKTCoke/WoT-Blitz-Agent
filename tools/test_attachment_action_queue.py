@@ -33,12 +33,40 @@ def literal(kind, value):
     return {"any.type": kind, "any.value": value}
 
 
-def fn(name, **defaults):
+def fn(name, /, **defaults):
     return {"scenarioFunctionNode.className": "Entity", "scenarioFunctionNode.functionName": name,
             "defaults": defaults}
 
 
 class ActionGraphTests(unittest.TestCase):
+    def test_first_request_for_authored_state_still_dispatches_initial_activation(self):
+        switch = {"ssc.activeState": 0}
+        actions = [Action((switch,), 8, "go", 0., 1, 0),
+                   Action(({},), 1, "", 0., 1, activation=(id(switch), 0))]
+        rows, partial = schedule_actions(actions, ("go",), None, [])
+        self.assertFalse(partial)
+        self.assertEqual([action.kind for _, _, _, action in rows], [8, 1])
+
+    def test_setting_the_current_state_does_not_retrigger_or_invalidate_its_activation(self):
+        switch = {"ssc.activeState": 0}
+        actions = [Action((switch,), 8, "go", at, 1, value) for at, value in [(0., 0), (.2, 1), (.5, 1)]]
+        actions.extend([Action(({},), 1, "", 1., 1, activation=(id(switch), value)) for value in (0, 1)])
+        rows, partial = schedule_actions(actions, ("go",), None, [])
+        self.assertFalse(partial)
+        self.assertEqual([at for at, _, _, a in rows if a.kind == 1], [1.2])
+
+    def test_replaced_activation_cancels_old_delayed_effect_but_allows_later_reentry(self):
+        switch, effect = {}, {}
+        actions = [
+            Action((switch,), 8, "OnShoot", 0., 1, 1),
+            Action((effect,), 1, "", .5, 1, activation=(id(switch), 1)),
+            Action((switch,), 8, "OnShoot", .1, 1, 0),
+            Action((switch,), 8, "OnShoot", 1., 1, 1),
+        ]
+        rows, partial = schedule_actions(actions, ("OnShoot",), None, [])
+        self.assertFalse(partial)
+        self.assertEqual([t for t, _, _, action in rows if action.kind == 1], [1.5])
+
     def test_finish_causes_activation_then_another_finish_regardless_of_archive_order(self):
         a, b = target("intro"), target("reaction")
         switch = {"ssc.activeState": 0}
@@ -145,3 +173,32 @@ class ActionGraphTests(unittest.TestCase):
         starts, partial = apply_attachment_preview(scene, actions, ("OnShoot",))
         self.assertFalse(partial)
         self.assertEqual(starts[id(effect)].repeats, 1)
+
+
+class MotionOwnershipTests(unittest.TestCase):
+    def test_shared_source_tracks_are_covered_by_joint_uid_only_in_the_same_playback(self):
+        from export_attachment_motion import add_attachment_animation
+        from export_tank_glb import Glb
+
+        tracks = [{"uid": name, "channels": [{"target": "translation", "times": np.array([0., 1.]),
+                   "values": np.array([[0., 0., 0.], [0., 1., 0.]])}]} for name in ["a", "b"]]
+        def bind(skins):
+            data = {"attachmentSkins": [{"motion": "part.anim", "joints": {uid: n}, "schedule": schedule}
+                                        for n, (uid, schedule) in enumerate(skins)]}
+            glb = Glb()
+            with patch("export_attachment_motion.read_attachment_clip", return_value=(1., tracks)):
+                add_attachment_animation(glb, Path("pack.sc2"), data)
+            return data, glb.animations
+        data, clips = bind([("a", None), ("b", None)])
+        self.assertNotIn("attachment_animation_unbound", data)
+        proof = clips[0]["extras"]["wotbMotionBinding"]
+        self.assertEqual(proof["owners"], 2)
+        self.assertEqual([r["targets"] for r in proof["tracks"]], [[0], [1]])
+        data, _ = bind([("a", None), ("b", [{"at": 1., "repeats": 1}])])
+        self.assertEqual(data["attachment_animation_unbound"], 2)
+        data, _ = bind([("a", None), ("b", None), ("unknown", None)])
+        self.assertEqual(data["attachment_unbound_skins"], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

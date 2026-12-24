@@ -1220,6 +1220,7 @@ def export_visual(sc2_path: pathlib.Path, glb: Glb, tex: TexStore, mode: str, st
                   capture_phase: bool = False, skip_missing_base: bool = False,
                   attachment_skin: bool = False,
                   attachment_switches: dict[int, list] | None = None,
+                  attachment_fades: dict[int, list] | None = None,
                   track_damage: bool = False,
                   scg_path: pathlib.Path | None = None,
                   geo: Geometry | None = None,
@@ -1562,6 +1563,9 @@ def export_visual(sc2_path: pathlib.Path, glb: Glb, tex: TexStore, mode: str, st
                 if skin_index is not None and joints is not None:
                     glb.nodes[batch_node]["skin"] = skin_index
                     skinned_batches += 1
+                if cues := (attachment_fades or {}).get(id(e)):
+                    glb.nodes[batch_node].setdefault("extras", {})["wotbMaterialFade"] = {
+                        "schema": 1, "cues": cues}
                 mesh_nodes.append(batch_node)
                 if capture_phase:
                     # The native wave reads vertex Y before static transforms

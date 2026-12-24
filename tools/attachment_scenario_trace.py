@@ -7,15 +7,17 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter, defaultdict
+from copy import deepcopy
 import hashlib
 from heapq import heappop, heappush
 import json
 from math import isfinite
 from pathlib import Path
 
-from attachment_preview_scenario import _commands
+from attachment_preview_scenario import _commands, scenario_parents
+from attachment_scenario_motion import MotionCallbacks, read_scene_clips
 from export_tank_camouflage import visit
-from export_tank_glb import entity_components, nested
+from export_tank_glb import entity_components
 
 
 def _number(x):
@@ -31,6 +33,13 @@ def _checked(kind, value):
     return value
 
 
+class MissingObservation(ValueError):
+    def __init__(self, message, key, **details):
+        super().__init__(message)
+        owner, entry, ordinal, node = key
+        self.request = dict(owner=owner, entry=entry, ordinal=ordinal, node=node, **details)
+
+
 class Execution:
     def __init__(self, session, owner, script, event, ordinal, delta):
         self.script = script
@@ -44,9 +53,11 @@ class Execution:
         self.switches = session.switches.copy()
         self.cache = {}
         self.pending = []
+        self.delayed = []
         self.commands = []
         self.draws = []
         self.observations = set()
+        self.reads, self.writes = set(), set()
         self.evaluating = set()
         self.node_ids = {id(node): key for key, node in script["nodes"].items()}
 
@@ -61,6 +72,7 @@ class Execution:
         data = node["node"]
         if node["type"] == "ScenarioGetVarNode":
             name = data["scenarioGetVarNode.varPath"]
+            self.reads.add(('var', name))
             var = self.variables[name]
             if var["any.type"] != kind:
                 raise ValueError("variable type mismatch")
@@ -92,7 +104,7 @@ class Execution:
             limit = get("n")
             observed = self.session.draws.get(key)
             if observed is None:
-                raise ValueError(f"missing random draw {key}, n={limit}")
+                raise MissingObservation(f"missing random draw {key}, n={limit}", key, kind="draw", n=limit)
             n, value = observed
             if n != limit or not 0 <= value <= limit:
                 raise ValueError(f"incompatible random draw {key}")
@@ -111,7 +123,8 @@ class Execution:
                 command[0] == "TankComponent" and command[1] in ("GetSpeed", "GetGunAngle", "GetTurretAngle")):
             key = (*self.key, self.node_ids[id(node)])
             if key not in self.session.observations:
-                raise ValueError(f"missing host result {command[1]} at {key}")
+                raise MissingObservation(f"missing host result {command[1]} at {key}", key,
+                                         kind="host", function=command[1])
             self.observations.add(key)
             return _checked("bool" if command[0] == "Entity" else "float32", self.session.observations[key])
         if command == ("float32", "Multiply"):
@@ -124,9 +137,15 @@ class Execution:
         raise ValueError(f"unsupported expression {command}")
 
     def alarm(self, target, delay):
-        if not _number(delay) or delay <= 0:
+        if not _number(delay) or delay < 0:
             raise ValueError("invalid alarm delay")
         self.pending.append((target["id"], "Alarm Clock", None, delay))
+
+    def switch(self, switch, value):
+        if self.switches.get(id(switch), switch.get("ssc.activeState")) != value:
+            self.activate(self.session.owners[self.session.targets[id(switch)]], value)
+        self.switches[id(switch)] = value
+        self.commands.append((8, switch, value))
 
     def activate(self, target, value):
         self.pending.append((target["id"], "State Activated", value, 0.))
@@ -150,15 +169,15 @@ class Execution:
 
 class ScenarioSession:
     """One session per source scene and host instance. Rebuild from evidence on rewind."""
-    def __init__(self, scene, draws, observations=()):
+    def __init__(self, scene, draws, observations=(), *, clips=None):
+        self.scene = scene
         self.scripts = {k: v for component in scene["#sceneComponents"].values() if isinstance(component, dict)
                         for k, v in component.get("ssc.scripts", {}).items()}
-        self.parents = {}
+        self.parents = scenario_parents(scene)
         self.owners = {}
         self.targets = {}
         self.bindings = {}
         for entity, comps, _ in visit(scene):
-            self.parents.update((id(child), entity) for child in nested(entity))
             key = entity["id"]
             if type(key) is not int or key in self.owners:
                 raise ValueError("missing or ambiguous entity id")
@@ -188,6 +207,9 @@ class ScenarioSession:
         self.ordinals = defaultdict(int)
         self.variables = {}
         self.switches = {}
+        self.revisions = {}
+        self.clocks = {}
+        self.motion = MotionCallbacks(self, clips) if clips is not None else None
 
     def resolve(self, target, event, arg, delay):
         matches = []
@@ -195,68 +217,196 @@ class ScenarioSession:
             if row["type"] != "ScenarioEventNode" or row["node"]["ScenarioEventNode.eventName"] != event:
                 continue
             pin = {"Custom": "Event Name", "State Activated": "State"}.get(event)
-            if pin and row["node"]["defaults"][pin]["any.value"] != arg:
+            defaults = row["node"].get("defaults", {})
+            if pin and defaults[pin]["any.value"] != arg:
                 continue
-            matches.append((target, key, delay))
-        if event == "Alarm Clock" and len(matches) != 1:
-            raise ValueError("missing or ambiguous alarm receiver")
-        if event == "Custom" and not matches:
-            raise ValueError("unbound custom event")
-        return matches
+            if event == "Alarm Clock" and defaults:
+                raise ValueError("unsupported alarm discriminator")
+            matches.append(key)
+        if self.motion and (request := self.motion.bound.requests.get((target, event, arg))):
+            matches.append(request)
+        if not matches and event not in ("State Activated", "Motion Fragment Start"):
+            raise ValueError(f"unbound {event} event")
+        return target, tuple(matches), delay
+
+    def _enqueue(self, at, owner, keys, delta=None, chain=(), custom=None, guard=()):
+        if (not _number(at) or at < 0 or type(owner) is not int or not keys
+                or not all(type(k) is str and k for k in keys) or self.serial + len(keys) > 8192):
+            raise ValueError("invalid input or event budget")
+        heappush(self.queue, (at, self.serial, owner, keys, delta, chain, custom, guard))
+        self.serial += len(keys)
 
     def run(self, inputs, until):
-        if not _number(until) or until < 0 or len(inputs) > 8192:
-            raise ValueError("invalid trace interval or input budget")
-        queue, results, blocked = [], [], []
-        serial = 0
-        def enqueue(at, owner, entry, delta=None):
-            nonlocal serial
-            if (not _number(at) or at < 0 or serial >= 8192
-                    or type(owner) is not int or not isinstance(entry, str)):
-                raise ValueError("invalid timestamp or event budget")
-            if at <= until:
-                heappush(queue, (at, serial, owner, entry, delta))
-                serial += 1
+        """Bind one stream. All equal-time external inputs precede newly queued callbacks."""
+        if len(inputs) > 8192 or hasattr(self, "queue"):
+            raise ValueError("invalid budget or already bound Scenario timeline")
+        self.queue, self.events, self.blocked = [], [], []
+        self.serial = 0
+        self.time = 0.
+        self.snapshots = []
         for row in inputs:
-            enqueue(row["at"], row["owner"], row["entry"], row.get("delta"))
-        while queue:
-            at, _, owner, key, delta = heappop(queue)
-            ordinal = self.ordinals[owner, key]
-            self.ordinals[owner, key] += 1
-            try:
-                script = self.bindings[owner]
-                nodes = script["nodes"]
-                entry = nodes[key]
-                if entry["type"] != "ScenarioEventNode":
-                    raise ValueError("invalid entry")
-                tx = Execution(self, owner, script, key, ordinal, delta)
-                _commands(nodes, self.owners[owner], entry, alarm=False, parents=self.parents,
-                          variables=tx.variables, execution=tx)
-                following = [item for pending in tx.pending for item in self.resolve(*pending)]
-                commands = [(kind, self.targets[id(target)], value) for kind, target, value in tx.commands]
-            except (ValueError, TypeError, KeyError, RecursionError) as exc:
-                blocked.append(dict(at=at, owner=owner, entry=key, ordinal=ordinal, reason=str(exc)))
-                continue
-            self.variables[owner] = tx.assigned
-            self.switches = tx.switches
-            self.used.update(tx.draws)
-            self.readings.update(tx.observations)
-            results.append(dict(at=at, owner=owner, entry=key, ordinal=ordinal, commands=commands,
-                                draws=[dict(node=k[-1], n=self.draws[k][0], value=self.draws[k][1]) for k in tx.draws]))
-            for target, name, delay in following:
-                enqueue(at + delay, target, name)
+            if "added" in row:
+                if row["added"] is not True or "entry" in row or "custom" in row:
+                    raise ValueError("ambiguous Added event")
+                if self.motion and row["owner"] in self.motion.loops:
+                    keys = ("ActionComponent/added",)
+                else:
+                    _, keys, _ = self.resolve(row["owner"], "Added", None, 0.)
+            elif "custom" in row:
+                if "entry" in row or not isinstance(row["custom"], str) or not row["custom"]:
+                    raise ValueError("ambiguous custom event")
+                _, keys, _ = self.resolve(row["owner"], "Custom", row["custom"], 0.)
+            else:
+                if self.motion and str(row["entry"]).startswith("ActionComponent/"):
+                    raise ValueError("component actions require an authored signal")
+                keys = (row["entry"],)
+            self._enqueue(row["at"], row["owner"], keys, row.get("delta"), custom=row.get("custom"))
+        self._save()
+        return self.seek(until)
+
+    def _save(self):
+        # Values are immutable after commit. Each execution works on new maps.
+        self.snapshots.append((self.time, len(self.events), len(self.blocked), self.serial,
+                               self.queue.copy(), self.ordinals.copy(), self.variables.copy(),
+                               self.switches.copy(), self.used.copy(), self.readings.copy(), self.revisions.copy(), self.clocks.copy()))
+
+    def _restore(self, until):
+        while self.snapshots[-1][0] > until:
+            self.snapshots.pop()
+        (self.time, count, errors, self.serial, queue, ordinals, variables,
+         switches, used, readings, revisions, clocks) = self.snapshots[-1]
+        self.revisions, self.clocks = revisions.copy(), clocks.copy()
+        del self.events[count:]
+        del self.blocked[errors:]
+        self.queue, self.ordinals, self.variables = queue.copy(), ordinals.copy(), variables.copy()
+        self.switches, self.used, self.readings = switches.copy(), used.copy(), readings.copy()
+
+    def seek(self, until):
+        if not _number(until) or until < 0:
+            raise ValueError("invalid trace interval")
+        if until < self.time:
+            self._restore(until)
+        while self.queue and self.queue[0][0] <= until:
+            self._dispatch(*heappop(self.queue))
+            _, count, errors = self.snapshots[-1][:3]
+            if len(self.events) + len(self.blocked) - count - errors >= 256:
+                self._save()
+        self.time = until
         unused = sorted(self.draws.keys() - self.used)
         unused_host = sorted(self.observations.keys() - self.readings)
-        return dict(events=results, blocked=blocked, used=len(self.used), unused=unused, unusedHost=unused_host,
-                    status="review" if blocked or unused or unused_host else "ok")
+        return dict(events=deepcopy(self.events), blocked=deepcopy(self.blocked), used=len(self.used),
+                    unused=unused, unusedHost=unused_host,
+                    status="review" if self.blocked or unused or unused_host else "ok")
+
+    def _dispatch(self, at, _serial, owner, keys, delta, chain, custom, guard):
+        self.time = at
+        if any(self.revisions.get(i, 0) != version for i, version in guard):
+            return
+        batch, following = [], []
+        subscriptions = []
+        reads, writes = set(), set()
+        path = (*chain, (owner, keys))
+        try:
+            for key in keys:
+                ordinal = self.ordinals[owner, key]
+                self.ordinals[owner, key] += 1
+                script = self.bindings.get(owner, {"nodes": {}})
+                nodes = script["nodes"]
+                tx = Execution(self, owner, script, key, ordinal, delta)
+                if self.motion is None or not self.motion.execute(tx, key, bool(guard)):
+                    entry = nodes[key]
+                    if entry["type"] != "ScenarioEventNode":
+                        raise ValueError("invalid entry")
+                    _commands(nodes, self.owners[owner], entry, alarm=False, parents=self.parents,
+                              variables=tx.variables, execution=tx)
+                commands = [(kind, self.targets[id(target)], value) for kind, target, value in tx.commands]
+                # Receivers of an unqualified event see the same state. Only
+                # commit independent effects; never pick a winner by node id.
+                for kind, target, _ in tx.commands:
+                    tx.writes.add(("switch" if kind == 8 else "entity", id(target)))
+                if tx.writes & (writes | reads) or tx.reads & writes:
+                    raise ValueError("conflicting event receivers")
+                reads.update(tx.reads)
+                writes.update(tx.writes)
+                if self.motion:
+                    tx.pending.extend((target, "Motion Fragment Start", None, 0.) for kind, target, _ in commands if kind == 6)
+                for pending in tx.pending:
+                    target, entries, delay = self.resolve(*pending)
+                    if entries:
+                        if not delay and ((target, entries) in path or len(path) >= 256):
+                            raise ValueError("same-time event cycle or excessive chain")
+                        if not _number(at + delay) or (delay > 0 and at + delay <= at):
+                            raise ValueError("invalid event deadline")
+                        binding = None
+                        if self.motion and pending[1] == "State Activated":
+                            component = entity_components(self.owners[target])["StateSwitcherComponent"]
+                            if tx.switches.get(id(component)) != pending[2]:
+                                continue
+                            binding = id(component)
+                        elif self.motion and pending[1] == "Motion Fragment Start":
+                            binding = id(self.owners[target])
+                        subscriptions.append((binding, (at + delay, target, entries, None, () if delay else path)))
+                batch.append((tx, commands))
+            if self.motion:
+                revisions, clocks, callbacks = self.motion.plan(self, batch, at)
+            for binding, item in subscriptions:
+                stamp = ((binding, revisions.get(binding, 0)),) if binding is not None else ()
+                following.append((*item, None, stamp))
+            if self.motion:
+                following.extend(callbacks)
+            if self.serial + sum(len(item[2]) for item in following) > 8192:
+                raise ValueError("excessive event budget")
+        except (ValueError, TypeError, KeyError, RecursionError) as exc:
+            item = dict(at=at, owner=owner, entry=key, ordinal=ordinal, reason=str(exc))
+            if isinstance(exc, MissingObservation):
+                item["required"] = exc.request
+            self.blocked.append(item)
+            return
+        if self.motion:
+            self.revisions, self.clocks = revisions, clocks
+        for index, (tx, commands) in enumerate(batch):
+            self.variables.setdefault(owner, {})
+            for kind, target in tx.writes:
+                if kind == "var":
+                    self.variables[owner] = {**self.variables[owner], target: tx.assigned[target]}
+                elif kind == "switch":
+                    self.switches[target] = tx.switches[target]
+            self.used.update(tx.draws)
+            self.readings.update(tx.observations)
+            self.events.append(dict(at=at, owner=owner, entry=tx.key[1], ordinal=tx.key[2], commands=commands,
+                                    draws=[dict(node=k[-1], n=self.draws[k][0], value=self.draws[k][1])
+                                           for k in tx.draws]))
+            if custom is not None and index == 0:
+                self.events[-1]["custom"] = custom
+        for item in following:
+            self._enqueue(*item)
 
 
-def replay(scene_bytes, trace):
+def replay(scene_bytes, trace, *, effects=None):
     if trace.get("schema") != 1 or trace.get("sceneSha256") != hashlib.sha256(scene_bytes).hexdigest():
         raise ValueError("trace schema or scene digest mismatch")
-    session = ScenarioSession(json.loads(scene_bytes), trace.get("draws", ()), trace.get("observations", ()))
-    return {"schema": 1, "sceneSha256": trace["sceneSha256"], "until": trace["until"],
-            **session.run(trace["events"], trace["until"])}
+    session = ScenarioSession(json.loads(scene_bytes), trace.get("draws", ()), trace.get("observations", ()),
+                              clips=effects[0] if effects else None)
+    result = {"schema": 1, "sceneSha256": trace["sceneSha256"], "until": trace["until"]}
+    if effects:
+        result["effectsSha256"] = effects[1]
+        result["motionClocks"] = session.motion.clocks(session)
+    if "host" in trace:
+        host = trace["host"]
+        if (not isinstance(host, dict) or type(host.get("owner")) is not int
+                or type(host.get("vehicle")) is not int or host["vehicle"] <= 0
+                or not isinstance(host.get("replaySha256"), str) or len(host["replaySha256"]) != 64
+                or any(ch not in "0123456789abcdef" for ch in host["replaySha256"])
+                or not isinstance(host.get("signals"), list) or not all(type(s) is str and s for s in host["signals"])
+                or len(set(host["signals"])) != len(host["signals"]) or not trace["events"]
+                or not _number(trace["until"])
+                or any(row.get("owner") != host["owner"] or row.get("custom") not in host["signals"]
+                       or not _number(row.get("at")) or row["at"] > trace["until"] for row in trace["events"])):
+            raise ValueError("invalid replay host binding")
+        if not effects or host.get("effectsSha256") != effects[1]:
+            raise ValueError("a host trace requires the matching effects index")
+        result["host"] = host
+    return {**result, **session.run(trace["events"], trace["until"])}
 
 
 def audit(directory):
@@ -290,9 +440,14 @@ if __name__ == "__main__":
     parser.add_argument("scene", type=Path)
     parser.add_argument("trace", type=Path, nargs="?")
     parser.add_argument("--audit", action="store_true", help="Audit a directory of exported SC2 JSON files")
+    parser.add_argument("--effects", type=Path, help="Bind motion clocks from effects/index.json")
     args = parser.parse_args()
     if args.audit == (args.trace is not None):
         parser.error("supply a scene and trace, or --audit and the scene folder")
-    report = audit(args.scene) if args.audit else replay(args.scene.read_bytes(), json.loads(args.trace.read_bytes()))
+    if args.audit and args.effects:
+        parser.error("--effects requires a single scene")
+    metadata = read_scene_clips(args.scene, args.effects) if args.effects else None
+    report = audit(args.scene) if args.audit else replay(args.scene.read_bytes(), json.loads(args.trace.read_bytes()),
+                                                       effects=metadata)
     print(json.dumps(report, ensure_ascii=False, indent=2))
     raise SystemExit(0 if report["status"] == "ok" else 2)

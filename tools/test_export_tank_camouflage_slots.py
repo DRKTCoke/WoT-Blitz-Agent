@@ -110,6 +110,49 @@ def test_diagnostic_entity_ids_leave_scenes_without_skins_alone():
     assert stable_source_entities({"preset": "plain"}) == {"preset": "plain"}
 
 
+def test_hangar_only_never_changes_battle_and_keeps_legacy_scene_zero():
+    import tempfile
+    with tempfile.TemporaryDirectory() as directory:
+        _verify_scopes(pathlib.Path(directory))
+
+
+def _verify_scopes(tmp_path):
+    import json
+    from unittest.mock import patch
+    from export_tank_camouflage import export_preset
+
+    slot = {"name": "holder", "transform": {"position": [0, 0, 0], "quaternion": [0, 0, 0, 1],
+                                            "scale": [1, 1, 1]}}
+    scene = {"#dataNodes": [{"configArchive_0": {"configName": "paint"}}], "#hierarchy": [
+        {"name": "hull", "components": {"0": {"comp.typename": "NewSlotComponent", "slots": {"0": slot}}}}]}
+    look = {"preset": "paint", "customEntities": {"holder": {"item": "prop", "hangarOnly": True}}}
+    parts = {"prop": {"Path": "~res:/prop.sc2"}}
+    for name in ("prop.sc2.dvpl", "prop.scg.dvpl"):
+        (tmp_path / name).touch()
+    installed = []
+
+    def render(source, glb, *_args, **_kwargs):
+        return [glb.node(source.name)], {"meshes": 1, "tex_fail": []}, None
+
+    def switches(_scene, _preset, items):
+        installed.append(items.copy())
+        return {}
+
+    with (patch("export_tank_camouflage.scene_at", return_value={"#hierarchy": []}),
+          patch("export_tank_camouflage.scenario_states", side_effect=switches),
+          patch("export_tank_camouflage.export_visual", side_effect=render),
+          patch("export_attachment_particles.export_attachment_particles", return_value=([], [], {}))):
+        result = export_preset(tmp_path, tmp_path, tmp_path / "body.sc2.dvpl", scene, look, parts)
+    assert result["previewStates"]["battle"]["scene"] == 0
+    assert result["previewStates"]["garage"]["scene"] == 1
+    assert installed == [set(), {"prop"}]
+    data = (tmp_path / "model.glb").read_bytes()
+    doc = json.loads(data[20:20 + int.from_bytes(data[12:16], "little")])
+    for index, names in enumerate([["body.sc2.dvpl"], ["body.sc2.dvpl", "prop.sc2.dvpl"]]):
+        root, = doc["scenes"][index]["nodes"]
+        assert [doc["nodes"][i]["name"] for i in doc["nodes"][root]["children"]] == names
+
+
 if __name__ == "__main__":
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for fn in fns:

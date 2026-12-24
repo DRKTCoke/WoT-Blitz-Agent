@@ -185,6 +185,7 @@ def export_attachment_part(root: Path, out: Path, path: str) -> dict:
         root_hide_times = []
         particle_loop_times = []
         switch_timelines = {}
+        fades = {}
         if direct:
             scene = deepcopy(base_scene)
             actions, pending = attachment_actions(scene, report_unsupported=True)
@@ -194,7 +195,8 @@ def export_attachment_part(root: Path, out: Path, path: str) -> dict:
             if actions:
                 effect_starts, preview_partial = apply_attachment_preview(
                     scene, actions, events, motion_starts=motion_starts, root_hide_times=root_hide_times,
-                    particle_loop_times=particle_loop_times, switch_timelines=switch_timelines, source=source)
+                    particle_loop_times=particle_loop_times, switch_timelines=switch_timelines, source=source,
+                    material_fades=fades)
                 action_partial |= preview_partial
                 for entity, components, _ in visit(scene):
                     timeline = switch_timelines.get(id(components.get("StateSwitcherComponent")))
@@ -211,7 +213,8 @@ def export_attachment_part(root: Path, out: Path, path: str) -> dict:
             roots, stats, _ = export_visual(source, glb, textures, "semantic", source.stem, scene=scene,
                                             authored_pose=True, image_format="png", require_lod_component=False,
                                             texture_motion=True, skip_missing_base=True,
-                                            attachment_skin=not holiday, attachment_switches=switch_timelines)
+                                            attachment_skin=not holiday, attachment_switches=switch_timelines,
+                                            attachment_fades=fades)
             action_partial |= bool(stats.get("unresolved_attachment_switch"))
         if path == TESLA:
             effect_starts, motions = tesla_preview(scene, TESLA_PREVIEW_EVENTS[state])
@@ -230,7 +233,8 @@ def export_attachment_part(root: Path, out: Path, path: str) -> dict:
             motion_data = {**stats, "attachmentSkins": records}
         extras = (add_holiday_magic_motion(glb, scene, source, first_node=first_node) if holiday
                   else add_attachment_animation(glb, source, motion_data, initial_clip_pose=path == EMO_BOX))
-        action_partial |= bool(motion_data.get("attachment_animation_unbound"))
+        action_partial |= bool(motion_data.get("attachment_animation_unbound")
+                               or motion_data.get("attachment_unbound_skins"))
         if root_hide_times:
             extras = {**(extras or {}), "wotbAttachmentHideAt": min(root_hide_times)}
         if particle_loop_times:

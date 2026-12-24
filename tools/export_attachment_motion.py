@@ -110,6 +110,7 @@ def add_attachment_animation(glb: Glb, source: Path, stats: dict, *, initial_cli
     decoded = {}
     names = set()
     missing = 0
+    empty_skins = 0
     for record in records:
         motion = record.get("motion")
         if not isinstance(motion, str) or not motion:
@@ -146,14 +147,20 @@ def add_attachment_animation(glb: Glb, source: Path, stats: dict, *, initial_cli
                 name = f"{path.stem}-{suffix}"
                 suffix += 1
             names.add(name)
-            clips[key] = {"name": name, "channels": [], "samplers": [], "tracks": tracks, "schedule": schedule}
+            bindings = [{"uid": t["uid"], "paths": [c["target"] for c in t["channels"]], "targets": []}
+                        for t in tracks]
+            clips[key] = {"name": name, "channels": [], "samplers": [], "tracks": tracks, "schedule": schedule,
+                          "binding": {"schema": 1, "owners": 0, "unboundOwners": 0, "tracks": bindings}}
             durations[key] = duration
         clip = clips[key]
-        for track in clip["tracks"]:
+        binding = clip["binding"]
+        binding["owners"] += 1
+        before = len(clip["channels"])
+        for track, record_track in zip(clip["tracks"], binding["tracks"], strict=True):
             node = record["joints"].get(track["uid"])
             if node is None:
-                missing += 1
                 continue
+            record_track["targets"].append(node)
             for channel in track["channels"]:
                 samples = channel["values"]
                 if channel["target"] == "scale" and samples.shape[1] == 1:
@@ -171,16 +178,25 @@ def add_attachment_animation(glb: Glb, source: Path, stats: dict, *, initial_cli
                                          "target": {"node": node, "path": channel["target"]}})
                 clip["samplers"].append({"input": start_index, "output": value_index,
                                          "interpolation": "LINEAR"})
+        if len(clip["channels"]) == before:
+            binding["unboundOwners"] += 1
+            empty_skins += 1
     out = []
     for key, clip in clips.items():
+        # A DVAF can distribute tracks across several skeletons. Only
+        # combine coverage for one file with the exact same cue schedule.
+        binding = clip["binding"]
+        missing += sum(len(t["paths"]) for t in binding["tracks"] if not t["targets"])
         if not clip["channels"]:
             continue
         glb.animations.append({"name": clip["name"], "channels": clip["channels"],
-                               "samplers": clip["samplers"]})
+                               "samplers": clip["samplers"], "extras": {"wotbMotionBinding": binding}})
         out.append({"name": clip["name"], "schedule": clip["schedule"],
                     "duration": durations[key], "channels": len(clip["channels"])})
     if missing:
         stats["attachment_animation_unbound"] = stats.get("attachment_animation_unbound", 0) + missing
+    if empty_skins:
+        stats["attachment_unbound_skins"] = stats.get("attachment_unbound_skins", 0) + empty_skins
     if not out:
         return None
     extras = {"wotbAttachmentDuration": max(item["duration"] for item in out)}
@@ -217,12 +233,13 @@ def holiday_magic_states(scene: dict) -> tuple[dict, tuple[int, ...]]:
 
 
 def add_holiday_magic_motion(glb: Glb, scene: dict, source: Path, *, first_node: int = 0) -> dict:
+    from attachment_scenario_trace import ScenarioSession
+
     nodes = {node["name"]: i for i, node in enumerate(glb.nodes[first_node:], first_node) if "mesh" not in node}
     clip = {"name": "Holiday Magic", "channels": [], "samplers": []}
     inputs = {}
     loop_starts = set()
     durations = set()
-    scripts = scene["#sceneComponents"]["0000"]["ssc.scripts"]
 
     def accessor(samples: np.ndarray, kind: str, *, times: bool = False) -> int:
         view = glb._view(samples.astype("<f4").tobytes())
@@ -268,13 +285,18 @@ def add_holiday_magic_motion(glb: Glb, scene: dict, source: Path, *, first_node:
             start, end = inputs[key]
             clip["channels"].append({"sampler": len(clip["samplers"]), "target": {"node": animated, "path": channel}})
             clip["samplers"].append({"input": start, "output": end, "interpolation": "LINEAR"})
-        script = scripts[comps["ScenarioComponent"]["scenario.scriptId"]]["nodes"] if "ScenarioComponent" in comps else None
-        # The body carries its Motion component while the enclosing attachment's script
-        # starts it. The magic actors declare the same loop boundary in their own script.
-        if script:
-            for node in script.values():
-                if node["node"].get("scenarioFunctionNode.functionName") == "MotionSetFrame":
-                    loop_starts.add(node["node"]["defaults"]["timeElapsed"]["any.value"])
+        # Both ActionComponent and Scenario must actually start the selected
+        # actor, then set its frame and restart it at the end of the DVAF.
+        owner = entity["id"]
+        host = ScenarioSession(scene, [], clips={motion["motion.filepath"]: duration})
+        report = host.run([{"owner": owner, "added": True, "at": 0.}], duration)
+        events = report["events"]
+        if (report["status"] != "ok" or len(events) != 2 or events[0]["commands"] != [(6, owner, 1)]
+                or events[1]["at"] != duration or len(events[1]["commands"]) != 2
+                or events[1]["commands"][0][:2] != ("MotionSetFrame", owner)
+                or events[1]["commands"][1] != (6, owner, 1)):
+            raise ValueError("Unresolved motion restart on " + name)
+        loop_starts.add(events[1]["commands"][0][2])
     if not clip["channels"] or len(loop_starts) != 1 or len(durations) != 1:
         raise ValueError("Holiday Magic animation or loop boundary missing")
     loop_start = loop_starts.pop()

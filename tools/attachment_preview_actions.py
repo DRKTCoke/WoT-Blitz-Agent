@@ -1,6 +1,7 @@
 """Resolve direct client attachment actions for isolated armor viewer previews."""
 from __future__ import annotations
 
+from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -82,6 +83,8 @@ class Action:
     ambiguous: bool = False
     activation: tuple[int, int] | None = None
     finish_owner: int | None = None
+    start_owner: int | None = None
+    fade: tuple[float, float, float] | None = None
 
 
 def unmapped_action_targets(actions: list[Action]) -> set[int]:
@@ -91,7 +94,7 @@ def unmapped_action_targets(actions: list[Action]) -> set[int]:
     controlled = set()
     for event, owner in queued:
         for action in actions:
-            if (action.activation is not None or action.finish_owner is not None or action.event != event
+            if (action.activation is not None or action.start_owner is not None or action.finish_owner is not None or action.event != event
                     or (owner is not None and action.owner != owner)):
                 continue
             if action.relay:
@@ -102,7 +105,7 @@ def unmapped_action_targets(actions: list[Action]) -> set[int]:
             elif not action.ambiguous:
                 controlled.update(id(target) for target in action.targets)
     return {id(target) for action in actions if not action.ambiguous and action.activation is None
-            and action.finish_owner is None
+            and action.finish_owner is None and action.start_owner is None
             for target in action.targets} - controlled
 
 
@@ -119,8 +122,21 @@ def _resolve_targets(owner: dict, path: str) -> list[dict]:
     return matches
 
 
-def attachment_actions(scene: dict, *, report_unsupported: bool = False) -> tuple[list[Action], set[str]]:
-    """Return resolvable actions and named events that need other client semantics."""
+def fade_settings(components, kind):
+    # MaterialAnimationSystem resets the component clock to -startDelay.
+    name = "fadeIn" if kind == 13 else "fadeOut"
+    comp = components.get("FadeInComponent" if kind == 13 else "FadeOutComponent", {})
+    delay, duration = comp.get(name + ".startDelay"), comp.get(name + ".duration")
+    hold = comp.get("fadeOut.afterFinishDuration") if kind == 14 else 0.
+    if (kind == 13 and comp.get("fadeIn.initialAlpha") != 0
+            or not all(type(x) in (float, int) and 0 <= x < float("inf") for x in (delay, duration, hold))
+            or not duration):
+        return None
+    return delay, duration, hold
+
+
+def component_actions(scene: dict, *, report_unsupported: bool = False) -> tuple[list[Action], set[str]]:
+    """Resolve ActionComponent targets independently of the Scenario evaluator."""
     actions = []
     pending = set()
     parents = {id(child): parent for parent, _, _ in visit(scene) for child in nested(parent)}
@@ -132,8 +148,9 @@ def attachment_actions(scene: dict, *, report_unsupported: bool = False) -> tupl
             # Steam 11.22.0 dispatches both codes to the same switch handler.
             if kind == 9:
                 kind = 8
-            event = "" if trigger == 1 else action.get("act.userEventId", "")
-            if kind not in (1, 4, 6, 7, 8, 10):
+            event = "" if trigger in (1, 4) else action.get("act.userEventId", "")
+            if (kind not in (1, 4, 6, 7, 8, 10, 13, 14)
+                    or kind in (13, 14) and fade_settings(components, kind) is None):
                 if report_unsupported:
                     pending.add(event)
                 continue
@@ -142,6 +159,8 @@ def attachment_actions(scene: dict, *, report_unsupported: bool = False) -> tupl
             state = action.get("act.stateActivated", -1)
             switch = components.get("StateSwitcherComponent")
             activation = None
+            start_owner = id(owner) if (trigger == 4 and "MotionComponent" in components
+                                        and kind in (1, 6, 13, 14)) else None
             # The client registers 3 as Fragment Finish and 8 as Sequence Finish.
             # A one-shot file-backed clip reaches both at the same duration.
             completion = (trigger in (3, 8) and kind == 8 and "MotionComponent" in components)
@@ -150,7 +169,7 @@ def attachment_actions(scene: dict, *, report_unsupported: bool = False) -> tupl
                 if kind not in (1, 4, 6, 7, 8):
                     pending.add(event)
                     continue
-            if ((trigger not in (1, 2) and activation is None and not completion) or (trigger == 2 and not event)
+            if ((trigger not in (1, 2) and activation is None and start_owner is None and not completion) or (trigger == 2 and not event)
                     or (trigger != 11 and state != -1) or not isinstance(path, str)
                     or not isinstance(delay, (int, float)) or not 0 <= delay < float("inf")
                     or action.get("act.delayVariation", 0) != 0
@@ -183,10 +202,17 @@ def attachment_actions(scene: dict, *, report_unsupported: bool = False) -> tupl
                     continue
                 actions.append(Action((switch,), kind, event, delay, repeats, index, owner=id(owner),
                                       activation=activation, finish_owner=id(owner) if completion else None))
+            elif kind in (13, 14):
+                fade = fade_settings(components, kind)
+                if target is not owner or fade is None:
+                    pending.add(event)
+                    continue
+                actions.append(Action((target,), kind, event, delay, repeats, owner=id(owner),
+                                      fade=fade, start_owner=start_owner))
             elif kind in (6, 7):
                 if "MotionComponent" in entity_components(target):
                     actions.append(Action((target,), kind, event, delay, repeats, owner=id(owner),
-                                          activation=activation))
+                                          activation=activation, start_owner=start_owner))
                 else:
                     pending.add(event)
             elif kind == 10:
@@ -199,29 +225,116 @@ def attachment_actions(scene: dict, *, report_unsupported: bool = False) -> tupl
                 effects = tuple(node for node in (target, *(node for node, _, _ in visit(target)))
                                 if "ParticleEffectComponent" in entity_components(node))
                 if effects:
-                    actions.append(Action(effects, kind, event, delay, repeats, owner=id(owner), activation=activation))
+                    actions.append(Action(effects, kind, event, delay, repeats, owner=id(owner),
+                                          activation=activation, start_owner=start_owner))
                 else:
                     pending.add(event)
+    return actions, pending
+
+
+def compiled_alarm_events(scene, groups):
+    """Compile closed, finite Custom → alarm graphs into the existing action queue.
+
+    Only handle isolated previews. A state-activation or motion-finish subscriber
+    already has its own queue and must never be compiled a second time.
+    """
+    from attachment_scenario_trace import ScenarioSession
+
+    scripts = [s for c in scene.get("#sceneComponents", {}).values() if isinstance(c, dict)
+               for s in c.get("ssc.scripts", {}).values()]
+    if not any(n.get("type") == "ScenarioSetAlarmClockNode" for s in scripts if isinstance(s, dict)
+               for n in s.get("nodes", {}).values()):
+        return {}, set()
+    try:
+        template = ScenarioSession(scene, ())
+    except (KeyError, TypeError, ValueError):
+        return {}, set()
+    added = []
+    subscribers = defaultdict(list)
+    for owner, script in template.bindings.items():
+        for key, node in script["nodes"].items():
+            if node["type"] != "ScenarioEventNode":
+                continue
+            event = node["node"]["ScenarioEventNode.eventName"]
+            if event == "Added":
+                added.append(dict(owner=owner, entry=key, at=0.))
+            elif event == "Custom":
+                name = node["node"].get("defaults", {}).get("Event Name", {}).get("any.value")
+                if not isinstance(name, str):
+                    return {}, set()
+                if owner not in subscribers[name]:
+                    subscribers[name].append(owner)
+            elif event != "Alarm Clock":
+                return {}, set()
+    # Added is compiled separately by the direct preview. Only an independent
+    # initial animation is safe to omit from this pass.
+    if added:
+        state = template.run(added, 0)
+        if (state["blocked"] or template.queue or any(template.variables.values())
+                or len(state["events"]) != len(added)
+                or any(kind != 6 for e in state["events"] for kind, _, _ in e["commands"])):
+            return {}, set()
+    names = set(subscribers)
+    mixed = set().union(*(group & names for group in groups if len(group & names) > 1))
+    compiled, pending = {}, set()
+    for name, owners in subscribers.items():
+        if name in mixed:
+            pending.add(name)
+            continue
+        session = ScenarioSession(scene, ())
+        state = session.run([dict(owner=owner, custom=name, at=0.) for owner in owners], 120.)
+        if state["blocked"] or session.queue:
+            pending.add(name)
+            continue
+        actions = []
+        for event in state["events"]:
+            for kind, target, value in event["commands"]:
+                if kind not in (1, 6, 7, 8):
+                    pending.add(name)
+                    break
+                entity = session.owners[target]
+                obj = entity_components(entity)["StateSwitcherComponent"] if kind == 8 else entity
+                actions.append((kind, obj, value, event["at"]))
+        if name not in pending:
+            compiled[name] = actions
+    return compiled, pending
+
+
+def attachment_actions(scene: dict, *, report_unsupported: bool = False) -> tuple[list[Action], set[str]]:
+    """Return resolvable actions and named events that need other client semantics."""
+    actions, pending = component_actions(scene, report_unsupported=report_unsupported)
     finishes = []
     commands, scenario_pending = cosmetic_scenario_actions(scene, tuple(
         dict.fromkeys(event for group in PREVIEW_EVENTS.values() for event in group)), finishes=finishes)
     for owner, switch, index in finishes:
         if not any(a.finish_owner == owner and a.targets[0] is switch and a.switch_index == index for a in actions):
             actions.append(Action((switch,), 8, "", 0., -1, switch_index=index, finish_owner=owner))
-    pending.update(scenario_pending)
-    for event, kind, target, value, activation in commands:
+    compiled = {}
+    if not any(a.kind in (8, 10) or a.activation is not None for a in actions):
+        groups = [set(preview_events(state, actions)) for state in PREVIEW_EVENTS]
+        compiled, failed = compiled_alarm_events(scene, groups)
+        pending.update(failed)
+    pending.update(scenario_pending.difference(compiled))
+
+    def append(event, kind, target, value, delay=0., activation=None):
         repeats = value if kind in (1, 6) else -1
         index = value if kind == 8 else None
-        if event is not None:
-            actions.append(Action((target,), kind, event, 0, repeats, switch_index=index))
+        actions.append(Action((target,), kind, event, delay, repeats, switch_index=index, activation=activation))
+
+    for event, kind, target, value, activation in commands:
+        if event is not None and event not in compiled:
+            append(event, kind, target, value)
         if activation is not None:
-            actions.append(Action((target,), kind, "", 0, repeats, switch_index=index, activation=activation))
+            append("", kind, target, value, activation=activation)
+    for event, rows in compiled.items():
+        for row in rows:
+            append(event, *row)
     return actions, pending
 
 
 def apply_attachment_preview(scene: dict, actions: list[Action], events: tuple[str, ...],
                              *, motion_starts=None, root_hide_times=None, particle_loop_times=None,
-                             switch_timelines=None, source: Path | None = None):
+                             switch_timelines=None, source: Path | None = None, material_fades=None):
     """Play Added and the selected authored events; report switches that change later."""
     controlled = {id(node) for action in actions if action.kind == 1 for node in action.targets}
     starts = {id(node): None if id(node) in controlled else 0.0 for node, c, _ in visit(scene)
@@ -244,7 +357,12 @@ def apply_attachment_preview(scene: dict, actions: list[Action], events: tuple[s
                 starts[id(target)] = None
             elif action.kind in (6, 7):
                 if motion_starts is not None:
-                    motion_starts[id(target)].append({"at": time, "repeats": action.repeats if action.kind == 6 else 0})
+                    track = motion_starts[id(target)]
+                    cue = {"at": time, "repeats": action.repeats if action.kind == 6 else 0}
+                    if not track or track[-1] != cue:
+                        track.append(cue)
+            elif action.kind in (13, 14) and action.fade is not None and material_fades is not None:
+                material_fades.setdefault(id(target), []).append([time, action.kind, *action.fade])
             elif action.kind == 8 and not time:
                 target["ssc.activeState"] = action.switch_index
             elif action.kind == 8 and action.switch_index == -1 and target is root_switch and root_hide_times is not None:

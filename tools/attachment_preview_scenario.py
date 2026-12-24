@@ -5,11 +5,19 @@ from export_tank_camouflage import visit
 from export_tank_glb import entity_components, nested, state_keep_children
 
 
+def scenario_parents(scene):
+    # The scene owns its top-level hierarchy. It may scope a child search but
+    # has no entity id and cannot itself receive commands.
+    parents = {id(child): scene for child in nested(scene)}
+    parents.update((id(child), parent) for parent, _, _ in visit(scene) for child in nested(parent))
+    return parents
+
+
 def cosmetic_scenario_actions(scene: dict, events: tuple[str, ...], *, finishes=None):
     """Return direct state/motion commands and events with unsupported graphs."""
     scripts = {key: script for component in scene.get("#sceneComponents", {}).values()
                if isinstance(component, dict) for key, script in component.get("ssc.scripts", {}).items()}
-    parents = {id(child): parent for parent, _, _ in visit(scene) for child in nested(parent)}
+    parents = scenario_parents(scene)
     commands = []
     pending = set()
     for owner, components, _ in visit(scene):
@@ -126,7 +134,7 @@ def _commands(nodes: dict, owner: dict, entry: dict, *, alarm: bool, parents=Non
             return data.get("scenarioFunctionNode.functionName")
         return None
 
-    def entity(node):
+    def entity(node, *, visibility=False):
         if (node["type"] == "ScenarioSceneInfoNode"
                 and node["node"].get("scenarioSceneInfoNode.infoKind") == "GetCurrentEntity"):
             return owner
@@ -145,6 +153,12 @@ def _commands(nodes: dict, owner: dict, entry: dict, *, alarm: bool, parents=Non
             else:
                 name = literal(node, "path", "String")
                 matches = [child for child in nested(root) if child.get("name") == name]
+            if visibility and matches:
+                # A read can be invariant across ambiguous names. Never use
+                # this relaxation to pick an entity for a write or traversal.
+                values = {visible(match) for match in matches}
+                if len(values) == 1:
+                    return values.pop()
             if len(matches) != 1:
                 raise ValueError(f"missing or ambiguous child {name}")
             return matches[0]
@@ -154,20 +168,22 @@ def _commands(nodes: dict, owner: dict, entry: dict, *, alarm: bool, parents=Non
     if activation:
         overrides[activation[0]] = activation[1]
 
-    root = owner
-    while id(root) in parents:
-        root = parents[id(root)]
 
-    def visible(target, parent=root):
-        if target is parent:
-            return True
-        children = list(nested(parent))
-        switch = entity_components(parent).get("StateSwitcherComponent")
-        if switch and id(switch) in overrides:
-            switch = {**switch, "ssc.activeState": overrides[id(switch)]}
-        active, names = state_keep_children(switch, [child.get("name") for child in children])
-        return active and any(visible(target, child) for child in children
-                              if names is None or child.get("name") in names)
+    def visible(target):
+        while id(target) in parents:
+            parent = parents[id(target)]
+            switch = entity_components(parent).get("StateSwitcherComponent")
+            if switch:
+                key = id(switch)
+                if execution is not None:
+                    execution.reads.add(("switch", key))
+                if key in overrides:
+                    switch = {**switch, "ssc.activeState": overrides[key]}
+                active, names = state_keep_children(switch, [child.get("name") for child in nested(parent)])
+                if not active or (names is not None and target.get("name") not in names):
+                    return False
+            target = parent
+        return True
 
     def boolean(node, visiting=frozenset()):
         if id(node) in visiting or len(visiting) >= 64:
@@ -179,13 +195,18 @@ def _commands(nodes: dict, owner: dict, entry: dict, *, alarm: bool, parents=Non
     def evaluate(node, visiting):
         data = node["node"]
         if node["type"] == "ScenarioGetVarNode":
+            if execution is not None:
+                execution.reads.add(("var", data["scenarioGetVarNode.varPath"]))
             value = variable(node, "bool")
             if type(value) is not bool:
                 raise ValueError("Invalid Scenario boolean")
             return value
         if (node["type"] == "ScenarioGetMemberNode" and data.get("scenarioGetMemberNode.className") == "Entity"
                 and data.get("scenarioGetMemberNode.fieldName") == "stateSwitcherVisibility"):
-            return visible(entity(input_node(node, "object")))
+            target = input_node(node, "object")
+            if function(target) in ("FindChildByName", "FindChildByPath"):
+                return entity(target, visibility=True)
+            return visible(entity(target))
         if node["type"] == "ScenarioFunctionNode" and data.get("scenarioFunctionNode.className") == "bool":
             op = data.get("scenarioFunctionNode.functionName")
             path = visiting | {id(node)}
@@ -246,6 +267,7 @@ def _commands(nodes: dict, owner: dict, entry: dict, *, alarm: bool, parents=Non
                 raise ValueError("Invalid Scenario assignment")
             assigned[name] = value
             if execution is not None:
+                execution.writes.add(("var", name))
                 execution.remember(node, value)
             queue[0:0] = links(node, "exit", "exec")
             continue
@@ -261,6 +283,8 @@ def _commands(nodes: dict, owner: dict, entry: dict, *, alarm: bool, parents=Non
         components = entity_components(target)
         if kind == "ActivateState":
             value = literal(node, "state", "int64")
+            if "StateSwitcherComponent" not in components:
+                raise ValueError("missing state switch on target entity")
             switch = components["StateSwitcherComponent"]
             if type(value) is not int or (value != -1 and switch.get(f"ssc.state{value}") is None):
                 raise ValueError("Invalid Scenario switch index")

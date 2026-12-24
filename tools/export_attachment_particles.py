@@ -1116,7 +1116,9 @@ def _stripe_row(layer, emitter, effect, matrix, texture_atlas, offset, lod, pare
     if width is None or not all((*color, *tint)) or layer.get("colorOverLife") is not None:
         return None
     scalars = {k: layer.get(source, default) for k, source, default in (
-        ("life", "stripeLifetime", None), ("width", "stripeStartSize", None), ("step", "stripeVertexSpawnStep", None),
+        # WGC 11.22.0.30: absent edge-life curve falls back to 1 s at
+        # point insertion (RVA 0x710343). An explicit invalid key still fails.
+        ("life", "stripeLifetime", 1.), ("width", "stripeStartSize", None), ("step", "stripeVertexSpawnStep", None),
         ("tile", "stripeTextureTileOverLife", 1), ("scrollU", "stripeUScrollSpeed", 0),
         ("scrollV", "stripeVScrollSpeed", 0), ("fadeFront", "stripeFadeDistanceFromFront", 0),
         ("fadeBack", "stripeFadeDistanceFromBack", 0), ("alpha", "alphaOverLife", 1),
@@ -1253,19 +1255,64 @@ def _inside_branch(nodes, branch, joint):
     return False
 
 
+def _joint_head(layer, emitter, children, inner, effect, matrix, offset, lod, repeats, atlas):
+    """A single point with zero emission power can only move with its joint."""
+    if (emitter.get("type") != 0 or emitter.get("emissionVector") != [0., 0., 0.]
+            or emitter.get("emissionVelocityVector") is not None or emitter.get("shortEffect")
+            or emitter.get("shockwaveMode") != 0 or emitter.get("generateOnSurface") is not False
+            or layer.get("inheritPosition") is not True or layer.get("inheritChangesScale")
+            or layer.get("isLooped") or layer.get("applyGlobalForces") or layer.get("simplifiedForces")
+            or layer.get("lifeVariation") or layer.get("startTime") != 0
+            or not 1/60 <= layer["endTime"] <= layer["life"] <= effect["pe.effectDuration"]
+            or any(f.get("forceIsActive") is not False and f.get("forceType") != "drag"
+                   for f in layer.get("forces") or ())):
+        return []
+    rows = []
+    for child in children:
+        # Spherical and flat projections are independent flags. A detached
+        # tail keeps its previous samples as the base follows the socket.
+        if (child.get("particleOrientation") not in (32, 33) or child.get("inheritPosition") is not False
+                or child.get("inheritChangesRotation") or child.get("inheritChangesScale")
+                or child.get("lifeVariation") or child.get("enableFog") or child.get("velocity")
+                or child.get("startTime") != 0 or child.get("blending") not in (1, 3)
+                or not 1/60 <= child["endTime"] <= child["life"] <= 6):
+            return []
+        mask = _child_lod(layer, child, lod)
+        opacity = _particle_segments(child.get("alphaOverLife", 1))
+        if not mask or not opacity:
+            return []
+        normalized = {**child, "particleOrientation": 32, "activeLODS": mask, "alphaOverLife": 1, "blending": 1}
+        stripe = _stripe_row(normalized, inner, effect, matrix, atlas, offset, lod)
+        if not stripe:
+            return []
+        stripe.update(name=str(child.get("name", "")), socketHead=True, basis=child["particleOrientation"],
+                      opacity=opacity, opacityDuration=child["life"], end=min(layer["life"], child["life"]),
+                      blend=ATTACHMENT_BLENDING[child["blending"]])
+        if repeats is not None:
+            stripe["repeatCount"] = repeats
+        rows.append(stripe)
+    return rows
+
+
 def _socket_stripes(layer, emitter, effect, binding, rotation, local, offset, lod, repeats, atlas):
     if not binding or effect.get("pe.inheritScale") is not False or lod is None:
         return []
     source = _stripe_parent(layer, emitter, point=True)
     inner = layer.get("innerEmitter") or {}
     children = [c for c in inner.get("layers", []) if not c.get("isDisabled")]
-    if not source or not children:
+    if not children:
         return []
     matrix = binding[1] if rotation is None else binding[1] @ rotation
     matrix = matrix.copy()
-    if _uniform_scale(matrix) is None or np.linalg.det(matrix[:3, :3]) <= 0:
+    factor = _uniform_scale(matrix)
+    if (factor is None or not np.isfinite(matrix).all() or np.linalg.det(matrix[:3, :3]) <= 0
+            or not np.allclose((matrix[:3, :3] / factor).T @ (matrix[:3, :3] / factor), np.eye(3), atol=1e-5)):
         return []
     matrix[:3, 3] += matrix[:3, :3] @ local
+    if layer.get("isSingle") is True:
+        return _joint_head(layer, emitter, children, inner, effect, matrix, offset, lod, repeats, atlas)
+    if not source:
+        return []
     rows = []
     for child in children:
         if (child.get("layerType") != "particlesStripe" or child.get("blending") not in (1, 3)
@@ -1286,6 +1333,16 @@ def _socket_stripes(layer, emitter, effect, binding, rotation, local, offset, lo
     return rows
 
 
+def _child_lod(parent, child, lod):
+    masks = [parent.get("activeLODS"), child.get("activeLODS")]
+    if not all(isinstance(mask, list) and len(mask) == 4 and all(type(v) is bool for v in mask) for mask in masks):
+        return None
+    active_lod = [a and b for a, b in zip(*masks, strict=True)]
+    if not any(active_lod) or (lod is None and masks[0] != masks[1]):
+        return None
+    return active_lod
+
+
 def _nested_rate(child, inner, parent, life, read_atlas, lod):
     """A finite free particle keeps the parent position at birth, not at draw time."""
     from export_map_ambient_sprites import _battle_one_shot_layer
@@ -1294,22 +1351,50 @@ def _nested_rate(child, inner, parent, life, read_atlas, lod):
             or child.get("isLooped") or child.get("inheritPosition") is not False
             or child.get("inheritChangesRotation") or child.get("inheritChangesScale")
             or child.get("applyGlobalForces") or child.get("simplifiedForces")
-            or child.get("enableFog")
+            or (child.get("enableFog") and not child.get("numberDistanceVariation"))
             or not isinstance(child.get("spritePath"), str)):
         return None
-    masks = [parent.get("activeLODS"), child.get("activeLODS")]
-    if not all(isinstance(mask, list) and len(mask) == 4 and all(type(v) is bool for v in mask) for mask in masks):
+    active_lod = _child_lod(parent, child, lod)
+    if active_lod is None:
         return None
-    active_lod = [a and b for a, b in zip(*masks, strict=True)]
-    if not any(active_lod) or (lod is None and masks[0] != masks[1]):
-        return None
-    row, rate = _battle_one_shot_layer(child, inner, life)
+    distance = child.get("numberDistanceVariation")
+    turbulence = None
+    source = child
+    if distance is not None:
+        # WGC RVA 0x70e62a adds coefficient * parent travel to the same
+        # fractional counter. The shared time-rate decoder needs a positive
+        # placeholder; never emit it in the attachment contract.
+        if (type(distance) not in (int, float) or not math.isfinite(distance) or distance <= 0
+                or child.get("number") or child.get("numberVariation")
+                or child.get("startTime") != 0 or child.get("endTime") != life):
+            return None
+        forces = []
+        for force in child.get("forces") or []:
+            if force.get("forceType") == "wind" and isinstance(force.get("windTurbulenceFrequency"), list):
+                if turbulence or force.get("dragForceTimingType") != "ovr_prt":
+                    return None
+                turbulence = _particle_segments(force["windTurbulenceFrequency"])
+                if not turbulence or any(key[1] < 0 for key in turbulence["keys"]):
+                    return None
+                force = {**force, "windTurbulenceFrequency": 0.}
+            forces.append(force)
+        source = {**child, "number": 1., "forces": forces}
+    row, rate = _battle_one_shot_layer(source, inner, life)
     if not rate or not row or row.get("stretchVelocity") or child["endTime"] > life:
         return None
     # A wind track must not conceal an unrepresentable drag or gravity curve.
     active = [f for f in child.get("forces") or [] if f.get("forceIsActive") is not False]
     if len(active) != sum(len(row.get(k, ())) for k in ("constantForces", "frequencyWinds")):
         return None
+    if distance is not None:
+        row.update(count=0., distanceRate=distance)
+        if child.get("enableFog"):
+            row["environmentFog"] = True
+        if turbulence:
+            winds = row.get("frequencyWinds", [])
+            if len(winds) != 1 or not winds[0].get("turbulence"):
+                return None
+            row["turbulenceCurve"] = turbulence
     texture, frames = read_atlas(child["spritePath"])
     if lod is not None:
         row["lod"] = {"distances": lod, "active": active_lod}
@@ -1319,20 +1404,24 @@ def _nested_rate(child, inner, parent, life, read_atlas, lod):
 def _path_stripe(child, inner, layer, life, texture_atlas, lod):
     """A single detached ribbon on a finite point source. Keep parent and tail ages separate."""
     if (child.get("layerType") != "particlesStripe" or child.get("inheritPosition") is not False
-            or layer.get("inheritPosition") is not False or child.get("activeLODS") != layer.get("activeLODS")
-            or child.get("life") != life or child.get("startTime") != 0 or child.get("velocity")
-            or child.get("blending") not in (1, 3) or child.get("enableFog")
+            or layer.get("inheritPosition") is not False or child.get("lifeVariation")
+            or not isinstance(child.get("life"), (int, float)) or not life <= child["life"] <= 6
+            or child.get("startTime") != 0 or child.get("inheritChangesScale")
+            or child.get("inheritChangesRotation") or child.get("blending") not in (1, 3) or child.get("enableFog")
             or not 0 < child.get("endTime", 0) <= life):
         return None
     opacity = _particle_segments(child.get("alphaOverLife", 1))
-    if not opacity:
+    mask = _child_lod(layer, child, lod)
+    if not opacity or mask is None:
         return None
     # _stripe_row validates the common geometry, atlas and tail curves.
-    normalized = {**child, "alphaOverLife": 1, "blending": 1, "enableNoise": False}
+    normalized = {**child, "activeLODS": mask, "alphaOverLife": 1, "blending": 1, "enableNoise": False}
     effect = {"pe.startFromTime": 0., "pe.effectDuration": life}
     row = _stripe_row(normalized, inner, effect, np.eye(4), texture_atlas, 0., lod)
     if row is None:
         return None
+    if child["life"] != life:
+        row["opacityDuration"] = child["life"]
     if child.get("enableNoise"):
         strength = child.get("noiseScale")
         if (child.get("enableNoiseScroll") or child.get("usePerspectiveMapping")
@@ -1479,7 +1568,11 @@ def _nested_point_sprites(layer, emitter, transform, position, scale, duration, 
         for ribbon in ribbons:
             frame = np.eye(4)
             frame[:3, 3] = origin
+            # The export stores positions in the host model's frame. Transform
+            # the tail speed by the exact same sampled emitter basis at birth.
+            drift = basis @ np.asarray(ribbon["nodeVelocity"])
             paths.append({**ribbon, "offset": offset + birth, "matrix": frame.T.ravel().tolist(),
+                          "nodeVelocity": drift.tolist(),
                           "parentPath": keys[:math.ceil(life / step)]})
         for rate_row in rates:
             # The parent is retired before its last step. Children can outlive it.
@@ -1924,7 +2017,11 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                 if layer.get("layerType") == "superEmitter":
                     nested_rows, complete = [], False
                     binding = stripe_sockets.get(id(entity))
-                    if (binding and socket is not None and joint is None and math.isclose(scale, 1., abs_tol=1e-6)
+                    # A centred emitter with pe.inheritScale=false needs only
+                    # the joint's world position and rotation. Do not multiply
+                    # its speed or ribbon width by the joint's authored scale.
+                    if (binding and socket is not None and joint is None
+                            and (math.isclose(scale, 1., abs_tol=1e-6) or not np.any(spawn_offset))
                             and _inside_branch(glb.nodes, branch, binding[0])):
                         try:
                             follow = _socket_stripes(layer, emitter, effect, binding, rotated, spawn_offset,
@@ -1935,13 +2032,40 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                             target = glb.nodes[binding[0]].setdefault("extras", {})
                             target.setdefault("wotbPathStripes", {"schema": 1, "layers": []})["layers"].extend(follow)
                             stats["rendered_socket_stripe"] += len(follow)
-                            stats["approximate_socket_wind"] += 1
+                            if any(f.get("world") for f in (follow[0]["parent"] or {}).get("forces", [])):
+                                stats["approximate_socket_wind"] += 1
                             continue
                     rates = [] if nested_rate_entries is not None and repeats is not None and 0 < repeats <= 64 else None
                     paths = [] if rates is not None and path_stripe_entries is not None else None
                     if joint is None and anchor is None and not start_from:
                         delay = preview.delay if preview is not None else preview_delay
-                        if not socket_bound and not (rates is not None and (layer.get("innerEmitter") or {}).get("type") == 4):
+                        if emitter.get("type") == 4 and rates is not None and socket_bound and socket is not None:
+                            from attachment_particle_bursts import burst_layers
+                            for cycle in range(repeats):
+                                try:
+                                    burst = burst_layers(layer, emitter, duration, delay + cycle * duration,
+                                                         emitter_pose, lod, read_atlas)
+                                except (TypeError, OSError, ValueError, KeyError):
+                                    burst = []
+                                if not burst:
+                                    break
+                                rates.extend(burst)
+                            else:
+                                complete = True
+                        elif emitter.get("type") == 4 and paths is not None and not socket_bound:
+                            from attachment_particle_bursts import flight_stripes
+                            for cycle in range(repeats):
+                                try:
+                                    flight = flight_stripes(layer, emitter, duration, delay + cycle * duration,
+                                                            lambda _: m, lod, stripe_atlas)
+                                except (TypeError, OSError, ValueError, KeyError):
+                                    flight = []
+                                if not flight:
+                                    break
+                                paths.extend(flight)
+                            else:
+                                complete = True
+                        elif not socket_bound and not (rates is not None and (layer.get("innerEmitter") or {}).get("type") == 4):
                             nested_rows, complete = _nested_point_sprites(
                                 layer, emitter, m, position, scale, duration, delay, read_atlas)
                         elif (not socket_bound or socket is not None) and repeats is not None and 0 < repeats <= 64:
@@ -1985,6 +2109,8 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                         else:
                             extras.setdefault("wotbNestedRates", {"schema": 1, "layers": []})["layers"].extend(rates)
                         stats["rendered_nested_rate"] += len(rates)
+                        if any(row.get("environmentFog") for row in rates):
+                            stats["unsupported_nested_fog"] += 1
                     if not complete:
                         stats["unsupported_nested_emitter"] += 1
                     continue

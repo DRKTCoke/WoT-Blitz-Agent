@@ -14,11 +14,14 @@ def schedule_actions(actions, events, source, particle_loop_times):
     from export_attachment_motion import read_attachment_clip
 
     direct, activated, finished = defaultdict(list), defaultdict(list), defaultdict(list)
+    started = defaultdict(list)
     for index, action in enumerate(actions):
         if action.ambiguous:
             continue
         if action.activation is not None:
             activated[action.activation].append(index)
+        elif action.start_owner is not None:
+            started[action.start_owner].append(index)
         elif action.finish_owner is not None:
             finished[action.finish_owner].append(index)
         else:
@@ -42,6 +45,7 @@ def schedule_actions(actions, events, source, particle_loop_times):
 
     generations = defaultdict(int)
     revisions = defaultdict(int)
+    active = {}
     durations = {}
     steps = 0
     while queue:
@@ -53,10 +57,10 @@ def schedule_actions(actions, events, source, particle_loop_times):
         action = actions[index]
         if guard is not None:
             owner, generation, switch, revision = guard
-            if generations[owner] != generation:
+            if owner is not None and generations[owner] != generation:
                 continue  # Stopped or restarted before the fragment finished.
-            if revisions[switch] != revision:
-                partial = True
+            if switch is not None and revisions[switch] != revision:
+                partial |= owner is not None
                 continue
         if index in path:
             partial = True
@@ -82,15 +86,24 @@ def schedule_actions(actions, events, source, particle_loop_times):
         selected.append((time, order, index, action))
         if action.kind == 8:
             switch = id(action.targets[0])
+            # The serialized selection is a requested state, not evidence
+            # that its initial activation has already run (WGC 0x9ac2c5).
+            if active.get(switch, -1) == action.switch_index:
+                continue
+            active[switch] = action.switch_index
             revisions[switch] += 1
             for target in activated[switch, action.switch_index]:
-                enqueue(target, time, order, chain)
+                enqueue(target, time, order, chain, (None, 0, switch, revisions[switch]))
         if action.kind not in (6, 7):
             continue
         for entity in action.targets:
             owner = id(entity)
             generations[owner] += 1
-            if action.kind == 7 or not finished[owner]:
+            if action.kind == 7:
+                continue
+            for target in started[owner]:
+                enqueue(target, time, order, chain, (owner, generations[owner], None, 0))
+            if not finished[owner]:
                 continue
             motion = entity_components(entity)["MotionComponent"]
             if source is None or action.repeats != 1 or motion.get("motion.playbackRate", 1.) != 1.:

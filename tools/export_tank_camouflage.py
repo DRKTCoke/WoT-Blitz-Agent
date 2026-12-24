@@ -390,8 +390,6 @@ def export_preset(root: Path, out: Path, model: Path, scene: dict, look: dict,
     # skin's propeller/antenna/particles follow the same state as an attachment.
     plan, shared, shared_partial = [], [], False
     for name, spec in entities.items():
-        if spec.get("hangarOnly"):
-            continue
         item = spec.get("item")
         if not isinstance(item, str):
             raise ValueError(f"Unsupported attachment declaration at slot {name}")
@@ -412,9 +410,14 @@ def export_preset(root: Path, out: Path, model: Path, scene: dict, look: dict,
             shared_partial = True
             continue
         plan.append({"slot": name, "item": item, "path": path, "companion": companion.is_file(),
+                     "garage": spec.get("hangarOnly") is True,
                      "targets": targets, "scene": scene_at(path)})
 
-    states = preview_states(scene, *(entry["scene"] for entry in plan))
+    states = preview_states(scene, *(entry["scene"] for entry in plan if not entry["garage"]))
+    has_garage = any(entry["garage"] for entry in plan)
+    if has_garage and not states:
+        # Keep scene zero usable by old viewers that never select a state.
+        states = ("battle", "garage")
     variants = states or (None,)
     exported_events = {""}.union(*(PREVIEW_EVENTS[state] for state in states))
     glb = Glb(share_payloads=True)
@@ -438,12 +441,12 @@ def export_preset(root: Path, out: Path, model: Path, scene: dict, look: dict,
             fallback = unmapped_action_targets(actions)
             extra = bool(pending.intersection(("", *events)) or pending.difference(exported_events) or fallback)
             starts, motion_starts = None, None
-            hide_times, loop_times, switch_timelines = [], [], {}
+            hide_times, loop_times, switch_timelines, fades = [], [], {}, {}
             if actions or state_name is not None:
                 starts, action_partial = apply_attachment_preview(
                     scene_obj, actions, events, motion_starts=(motion_starts := {}),
                     root_hide_times=hide_times, particle_loop_times=loop_times,
-                    switch_timelines=switch_timelines, source=source)
+                    switch_timelines=switch_timelines, source=source, material_fades=fades)
                 extra |= action_partial
                 for node, components, _ in visit(scene_obj):
                     timeline = switch_timelines.get(id(components.get("StateSwitcherComponent")))
@@ -456,7 +459,7 @@ def export_preset(root: Path, out: Path, model: Path, scene: dict, look: dict,
                     motion_starts.pop(target, None)
                     if target in starts:
                         starts[target] = 0.0
-            return starts, motion_starts, hide_times, loop_times, switch_timelines, extra
+            return starts, motion_starts, hide_times, loop_times, switch_timelines, fades, extra
 
         def collect_effects(source, source_scene, transform=None, anchor=None, *, track_pose=False,
                             effect_starts=None, model_stats=None, motion_starts=None):
@@ -464,19 +467,24 @@ def export_preset(root: Path, out: Path, model: Path, scene: dict, look: dict,
             model_stats = model_stats or {}
             joints = {record["sourceEntity"]: record["joints"]
                       for record in model_stats.get("attachmentSkins", ())}
-            meshes, stripes = [], []
+            meshes, stripes, rates, paths = [], [], [], []
             particles, sprites, diagnostics = export_attachment_particles(
                 source_scene, source, glb, root, initial_transform=transform, track_pose=track_pose,
                 effect_starts=effect_starts, joint_nodes=joints, mesh_entries=meshes,
-                motion_starts=motion_starts,
+                motion_starts=motion_starts, nested_rate_entries=rates, path_stripe_entries=paths,
                 branch_nodes=model_stats.get("attachmentParticleBranches"), stripe_entries=stripes,
                 static_preview=state is None and effect_starts is not None)
             by_anchor = {}
             for key, entries in (("ambientParticles", particles), ("ambientSprites", sprites),
-                                 ("ambientMeshParticles", meshes), ("attachmentStripes", stripes)):
+                                 ("ambientMeshParticles", meshes), ("attachmentStripes", stripes),
+                                 ("wotbNestedRates", rates), ("wotbPathStripes", paths)):
                 for entry in entries:
                     name = entry.pop("poseAnchor", anchor)
-                    by_anchor.setdefault(name, {}).setdefault(key, []).append(entry)
+                    layer = by_anchor.setdefault(name, {})
+                    if key in ("wotbNestedRates", "wotbPathStripes"):
+                        layer.setdefault(key, {"schema": 1, "layers": []})["layers"].append(entry)
+                    else:
+                        layer.setdefault(key, []).append(entry)
             for name, effects in by_anchor.items():
                 node = glb.node("Native cosmetic effects")
                 glb.nodes[node]["extras"] = {**effects, "wotb": {"poseAnchor": name}}
@@ -517,7 +525,9 @@ def export_preset(root: Path, out: Path, model: Path, scene: dict, look: dict,
                 used_animations.add(name)
             if unbound := motion_data.get("attachment_animation_unbound"):
                 stats["attachment_animation_unbound"] = unbound
-            partial |= bool(stats.get("animationError") or unbound)
+            if empty := motion_data.get("attachment_unbound_skins"):
+                stats["attachment_unbound_skins"] = empty
+            partial |= bool(stats.get("animationError") or unbound or empty)
             if motion:
                 if "wotbAttachmentMotion" in motion:
                     extras.setdefault("wotbAttachmentMotion", {}).update(motion["wotbAttachmentMotion"])
@@ -528,8 +538,10 @@ def export_preset(root: Path, out: Path, model: Path, scene: dict, look: dict,
         # Mounted part scenes first: their exported items feed the material
         # preset state script below, exactly like the single-state export did.
         for entry in plan:
+            if entry["garage"] and state != "garage":
+                continue
             part_scene = deepcopy(entry["scene"])
-            starts, motion_starts, hide_times, loop_times, switch_timelines, part_partial = evaluate(
+            starts, motion_starts, hide_times, loop_times, switch_timelines, fades, part_partial = evaluate(
                 part_scene, state, entry["path"])
             partial |= part_partial or bool(loop_times)
             exported = 0
@@ -546,7 +558,7 @@ def export_preset(root: Path, out: Path, model: Path, scene: dict, look: dict,
                         entry["path"].name, scene=part_scene, authored_pose=True,
                         initial_transform=transform, image_format="png", require_lod_component=False,
                         texture_motion=True, attachment_skin=True, skip_missing_base=True,
-                        attachment_switches=switch_timelines)
+                        attachment_switches=switch_timelines, attachment_fades=fades)
                 partial |= bool(stats.get("unresolved_attachment_switch")
                                 or (switch_timelines and not entry["companion"]))
                 effects = collect_effects(entry["path"], part_scene, transform, anchor,
@@ -593,7 +605,7 @@ def export_preset(root: Path, out: Path, model: Path, scene: dict, look: dict,
             # The static body/attachments are still valid; record the unsupported
             # state script instead of withholding the whole preset.
             state_error = str(exc)
-        starts, motion_starts, hide_times, loop_times, switch_timelines, main_partial = evaluate(
+        starts, motion_starts, hide_times, loop_times, switch_timelines, fades, main_partial = evaluate(
             variant_scene, state, model)
         partial |= main_partial
         first_body_node = len(glb.nodes)
@@ -601,7 +613,7 @@ def export_preset(root: Path, out: Path, model: Path, scene: dict, look: dict,
                                         model.name.removesuffix(".sc2.dvpl"), scene=variant_scene,
                                         preset=preset, authored_pose=True, image_format="png",
                                         texture_motion=True, attachment_skin=True,
-                                        attachment_switches=switch_timelines)
+                                        attachment_switches=switch_timelines, attachment_fades=fades)
         partial |= bool(stats.get("unresolved_attachment_switch"))
         if not roots:
             raise ValueError(f"No drawable geometry in {model.name}")
@@ -635,11 +647,11 @@ def export_preset(root: Path, out: Path, model: Path, scene: dict, look: dict,
     preview = {}
     scenes = []
     metas = []
-    installed_seed: set[str] | None = None
+    installed_seeds = {}
     for state in variants:
-        exported_scene, meta, installed = build(state, installed_seed)
-        if installed_seed is None:
-            installed_seed = installed
+        scope = has_garage and state == "garage"
+        exported_scene, meta, installed = build(state, installed_seeds.get(scope))
+        installed_seeds.setdefault(scope, installed)
         metas.append(meta)
         if states:
             preview[state] = {"scene": len(scenes), "partial": meta["partial"]}
