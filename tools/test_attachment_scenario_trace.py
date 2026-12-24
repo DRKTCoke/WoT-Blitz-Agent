@@ -424,6 +424,26 @@ class ScenarioSchedulingTests(unittest.TestCase):
         self.assertEqual(len(session.seek(4.)["events"]), 2)
         self.assertEqual(session.seek(9.), state)
 
+    def test_seek_after_natural_end_cannot_restart_the_motion_clock(self):
+        nodes = commands(
+            ("self", "SceneInfo", {"scenarioSceneInfoNode.infoKind": "GetCurrentEntity"}),
+            ("begin", "Event", event("Added")), ("play", "Function", fn("StartAnimation", repeats=literal("int64", 1))),
+            ("position", "Event", event("Custom")),
+            ("seek", "Function", fn("MotionSetFrame", timeElapsed=literal("float32", 2.))),
+            ("done", "Event", event("Motion Fragment Stop")))
+        for key, target in [("begin", "play"), ("position", "seek")]:
+            connect(nodes, key, "event", target, "exec")
+            connect(nodes, "self", "entity", target, "entity")
+        scene = scene_for(nodes)
+        scene["#hierarchy"][0]["components"]["2"] = {"comp.typename": "MotionComponent", "motion.filepath": "test"}
+        session = ScenarioSession(scene, [], clips={"test": 5.})
+        result = session.run([dict(at=t, owner=2, entry=k) for t, k in
+                              [(0., "begin"), (7., "position"), (11., "begin")]], 18.)
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual([e["at"] for e in result["events"] if e["entry"] == "done"], [5., 14.])
+        self.assertEqual(len(session.seek(10.)["events"]), 3)
+        self.assertEqual(session.seek(18.), result)
+
 
 if __name__ == "__main__":
     unittest.main()

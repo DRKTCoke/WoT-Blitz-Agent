@@ -231,11 +231,15 @@ class MotionCallbacks:
         rate = motion.get("motion.playbackRate", 1.)
         if not all(type(v) in (float, int) and isfinite(v) and v > 0 for v in (duration, rate)):
             raise ValueError("unsupported or missing file-backed finish clock")
-        last, frame, rate, live, guard = clocks.get(owner, (at, 0., rate, False, ()))
+        last, frame, rate, live, guard, held_seek = clocks.get(owner, (at, 0., rate, False, (), False))
+        ended = False
         if live:
             live = all(revisions.get(i, 0) == stamp for i, stamp in guard)
             frame += (at - last) * rate
-        sought = False
+            if frame >= duration:
+                live = False
+                ended = True
+        sought = held_seek
         for kind, value in events:
             if kind == "MotionUpdateSpeed":
                 rate = value
@@ -249,12 +253,9 @@ class MotionCallbacks:
                 live, frame = True, frame if sought else 0.
                 sought = False
         if live and frame >= duration:
-            # A speed update exactly at the deadline does not cancel the
-            # already queued completion. A zero-length restart is invalid.
-            if any(kind != "MotionUpdateSpeed" for kind, _ in events):
-                raise ValueError("restart has no remaining duration")
-            live = False
-        else:
+            raise ValueError("restart has no remaining duration")
+        # A speed update exactly at the deadline leaves the queued completion intact.
+        if not ended or any(kind != "MotionUpdateSpeed" for kind, _ in events):
             revisions[("clock", owner)] = revisions.get(("clock", owner), 0) + 1
         ids = [("clock", owner)]
         while id(obj) in session.parents:
@@ -263,7 +264,7 @@ class MotionCallbacks:
             if switch:
                 ids.append(id(switch))
         guard = tuple((i, revisions.get(i, 0)) for i in ids)
-        clocks[owner] = at, frame, rate, live, guard
+        clocks[owner] = at, frame, rate, live, guard, sought and not live
         if live and rate:
             when = at + (duration - frame) / rate
             if not isfinite(when) or when <= at:
