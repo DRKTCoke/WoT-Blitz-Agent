@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from functools import cache
+from math import isfinite
 from pathlib import Path
 import struct
 
@@ -100,6 +101,13 @@ def _motion_visibility(schedule: list[dict], duration: float) -> list[tuple[floa
     return sorted(frames.items())
 
 
+def playback_clock(duration, rate=1., rewind=False):
+    if (type(rewind) is not bool or not all(type(v) in (int, float) and isfinite(v) and v > 0
+                                          for v in (duration, rate)) or not 0 < duration / rate < float("inf")):
+        raise ValueError("Invalid motion clock")
+    return {"duration": duration, "playbackRate": rate, "rewindOnFinish": rewind}
+
+
 def add_attachment_animation(glb: Glb, source: Path, stats: dict, *, initial_clip_pose: bool = False) -> dict | None:
     """Export active MotionComponent clips and optionally apply the authored resting pose."""
     records = stats.get("attachmentSkins", [])
@@ -120,6 +128,8 @@ def add_attachment_animation(glb: Glb, source: Path, stats: dict, *, initial_cli
         if path not in decoded:
             decoded[path] = read_attachment_clip(path)
         duration, tracks = decoded[path]
+        clock = playback_clock(duration, record.get("playbackRate", 1.), record.get("rewindOnFinish", False))
+        period = duration / clock["playbackRate"]
         if initial_clip_pose:
             # EmoBox's bind pose is the skinning reference. Its untriggered
             # props are retracted in the first pose of their MotionComponent.
@@ -136,10 +146,11 @@ def add_attachment_animation(glb: Glb, source: Path, stats: dict, *, initial_cli
             # A popup is visible only during its authored Start/Stop cue,
             # even while the shared lid is open for a different figure.
             node = glb.nodes[record["node"]]
-            node.setdefault("extras", {})["wotbAttachmentVisibility"] = _motion_visibility(schedule or [], duration)
+            node.setdefault("extras", {})["wotbAttachmentVisibility"] = _motion_visibility(schedule or [], period)
         if schedule == []:
             continue
-        key = (path, None if schedule is None else tuple((e["at"], e["repeats"]) for e in schedule))
+        key = (path, clock["playbackRate"], clock["rewindOnFinish"],
+               None if schedule is None else tuple((e["at"], e["repeats"]) for e in schedule))
         if key not in clips:
             name = path.stem
             suffix = 2
@@ -151,7 +162,8 @@ def add_attachment_animation(glb: Glb, source: Path, stats: dict, *, initial_cli
                         for t in tracks]
             clips[key] = {"name": name, "channels": [], "samplers": [], "tracks": tracks, "schedule": schedule,
                           "binding": {"schema": 1, "owners": 0, "unboundOwners": 0, "tracks": bindings}}
-            durations[key] = duration
+            clips[key]["clock"] = clock
+            durations[key] = period
         clip = clips[key]
         binding = clip["binding"]
         binding["owners"] += 1
@@ -190,7 +202,8 @@ def add_attachment_animation(glb: Glb, source: Path, stats: dict, *, initial_cli
         if not clip["channels"]:
             continue
         glb.animations.append({"name": clip["name"], "channels": clip["channels"],
-                               "samplers": clip["samplers"], "extras": {"wotbMotionBinding": binding}})
+                               "samplers": clip["samplers"], "extras": {"wotbMotionBinding": binding,
+                                                                      "wotbMotionClock": clip["clock"]}})
         out.append({"name": clip["name"], "schedule": clip["schedule"],
                     "duration": durations[key], "channels": len(clip["channels"])})
     if missing:

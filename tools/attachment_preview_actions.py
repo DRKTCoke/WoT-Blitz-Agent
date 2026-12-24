@@ -42,7 +42,7 @@ PREVIEW_EVENTS = {
 LEAGUE_STATES = ("no-league", "bronze", "silver", "gold", "platinum", "diamond")
 
 
-def preview_states(*scenes: dict) -> tuple[str, ...]:
+def preview_states(*scenes: dict, preset=None) -> tuple[str, ...]:
     """States with at least one resolvable action event in any supplied scene.
 
     Camouflage presets embed the tank scene plus every `customEntities` part,
@@ -50,9 +50,19 @@ def preview_states(*scenes: dict) -> tuple[str, ...]:
     Only resolved actions create a state; pending events stay diagnostics.
     """
     events = set()
-    for scene in scenes:
-        actions, _ = attachment_actions(scene)
-        events.update(action.event for action in actions if action.event and not action.ambiguous)
+    for index, scene in enumerate(scenes):
+        scope = preset if index == 0 else None
+        actions, _ = attachment_actions(scene, preset=scope)
+        # A preset-only switch is often reasserted on several host events.
+        # Repeating Added cannot by itself require a separate GLB scene.
+        static = {}
+        if scope is not None and all(a.kind == 8 and not a.delay and not a.ambiguous
+                                     and a.activation is None and a.finish_owner is None for a in actions):
+            static = {id(a.targets[0]): a.switch_index for a in actions if not a.event}
+        for action in actions:
+            if action.event and not action.ambiguous and not (
+                    static and static.get(id(action.targets[0])) == action.switch_index):
+                events.add(action.event)
     if not events:
         return ()
     return tuple(state for state, group in PREVIEW_EVENTS.items()
@@ -155,7 +165,7 @@ def component_actions(scene: dict, *, report_unsupported: bool = False) -> tuple
                     pending.add(event)
                 continue
             delay, path = action.get("act.delay"), action.get("act.entityName")
-            repeats = action.get("act.stopAfterNRepeats")
+            repeats = action.get("act.stopAfterNRepeats") if kind in (1, 6, 10) else -1
             state = action.get("act.stateActivated", -1)
             switch = components.get("StateSwitcherComponent")
             activation = None
@@ -170,10 +180,10 @@ def component_actions(scene: dict, *, report_unsupported: bool = False) -> tuple
                     pending.add(event)
                     continue
             if ((trigger not in (1, 2) and activation is None and start_owner is None and not completion) or (trigger == 2 and not event)
-                    or (trigger != 11 and state != -1) or not isinstance(path, str)
-                    or not isinstance(delay, (int, float)) or not 0 <= delay < float("inf")
+                    or not isinstance(path, str)
+                    or type(delay) not in (int, float) or not 0 <= delay < float("inf")
                     or action.get("act.delayVariation", 0) != 0
-                    or not isinstance(repeats, int) or repeats == 0 or repeats < -1
+                    or type(repeats) is not int or repeats == 0 or repeats < -1
                     or (kind == 1 and action.get("act.stopWhenEmpty", False))):
                 pending.add(event)
                 continue
@@ -300,12 +310,12 @@ def compiled_alarm_events(scene, groups):
     return compiled, pending
 
 
-def attachment_actions(scene: dict, *, report_unsupported: bool = False) -> tuple[list[Action], set[str]]:
+def attachment_actions(scene: dict, *, report_unsupported: bool = False, preset=None) -> tuple[list[Action], set[str]]:
     """Return resolvable actions and named events that need other client semantics."""
     actions, pending = component_actions(scene, report_unsupported=report_unsupported)
     finishes = []
     commands, scenario_pending = cosmetic_scenario_actions(scene, tuple(
-        dict.fromkeys(event for group in PREVIEW_EVENTS.values() for event in group)), finishes=finishes)
+        dict.fromkeys(event for group in PREVIEW_EVENTS.values() for event in group)), finishes=finishes, preset=preset)
     for owner, switch, index in finishes:
         if not any(a.finish_owner == owner and a.targets[0] is switch and a.switch_index == index for a in actions):
             actions.append(Action((switch,), 8, "", 0., -1, switch_index=index, finish_owner=owner))

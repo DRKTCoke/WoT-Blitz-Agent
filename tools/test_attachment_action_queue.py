@@ -175,7 +175,58 @@ class ActionGraphTests(unittest.TestCase):
         self.assertEqual(starts[id(effect)].repeats, 1)
 
 
+class SpriteLayerTests(unittest.TestCase):
+    def test_authored_single_birth_interval_and_sampler_axes(self):
+        from export_attachment_particles import _sprite_entry
+        layer = {"layerType": "particles", "isSingle": True, "particleOrientation": 1,
+                 "size3d": [1., 1., 0.], "blending": 3, "life": 1.2, "startTime": .1, "endTime": .2,
+                 "isLooped": True, "deltaTime": 3., "loopEndTime": 10000., "enableUvScroll": True,
+                 "uvScrollSpeed": [0., 1.], "spriteSampler": 0x201151}
+        def sprite(**fields):
+            return _sprite_entry({**layer, **fields}, {"type": 0}, [0., 0., 0.], None, 0, [], 100., 0.,
+                                 native_life=True)
+        self.assertEqual(sprite()["singleLoop"], {"gap": 3., "finish": 100.})
+        self.assertEqual(sprite()["uvClamp"], [1, 0])
+        self.assertEqual(sprite(spriteSampler=0x201154)["uvClamp"], [0, 1])
+        for invalid in [dict(spriteSampler=0x201152), dict(deltaVariation=1.), dict(life=4.),
+                        dict(lifeVariation=.1), dict(uvScrollSpeedOverLife=[1, 1])]:
+            self.assertIsNone(sprite(**invalid))
+
+    def test_constant_simplified_force_preserves_its_life_multiplier(self):
+        from export_attachment_particles import _rate_sprite_layer
+        force = {"force": [-2., 3., 4.], "forceOverLife": [2, [[1, .5, 0.], [1, 1., 1.]]], "worldAlign": True}
+        row = _rate_sprite_layer({"simplifiedForces": [force], "life": 2.})
+        self.assertEqual(row["_simpleForce"], {"world": True, "axes": [[[0, -2]], [[0, 3]], [[0, 4]]],
+                                               "overLife": [[0, .5], [1, 1.]]})
+        self.assertFalse(row["simplifiedForces"])
+        self.assertNotIn("_simpleForce", _rate_sprite_layer({"simplifiedForces": [force, force], "life": 2.}))
+
+
 class MotionOwnershipTests(unittest.TestCase):
+    def test_source_clock_controls_clip_sharing_and_visibility_even_with_a_short_track(self):
+        from export_attachment_motion import add_attachment_animation
+        from export_tank_glb import Glb
+
+        tracks = [{"uid": "arm", "channels": [{"target": "translation", "times": np.array([0., 1.]),
+                   "values": np.array([[0., 0., 0.], [0., 1., 0.]])}]}]
+        data = {"attachmentSkins": [{"motion": "part.anim", "joints": {"arm": i}, "node": i,
+                 "showDuringMotion": True, "schedule": [{"at": 1., "repeats": 1}],
+                 "playbackRate": rate, "rewindOnFinish": rewind}
+                 for i, (rate, rewind) in enumerate([(.5, False), (1., True), (1., False)])]}
+        glb = Glb()
+        for name in ("left", "right", "base"):
+            glb.node(name)
+        with patch("export_attachment_motion.read_attachment_clip", return_value=(2., tracks)):
+            meta = add_attachment_animation(glb, Path("body.sc2"), data)
+            self.assertEqual(len(glb.animations), 3)
+            self.assertEqual(meta["wotbAttachmentDuration"], 4.)
+            self.assertEqual(glb.animations[1]["extras"]["wotbMotionClock"],
+                             {"duration": 2., "playbackRate": 1., "rewindOnFinish": True})
+            self.assertEqual(glb.nodes[0]["extras"]["wotbAttachmentVisibility"][-1], (5., False))
+            data["attachmentSkins"][0]["playbackRate"] = 0
+            with self.assertRaises(ValueError):
+                add_attachment_animation(glb, Path("body.sc2"), data)
+
     def test_shared_source_tracks_are_covered_by_joint_uid_only_in_the_same_playback(self):
         from export_attachment_motion import add_attachment_animation
         from export_tank_glb import Glb

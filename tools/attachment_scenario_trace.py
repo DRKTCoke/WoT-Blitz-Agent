@@ -55,6 +55,7 @@ class Execution:
         self.pending = []
         self.delayed = []
         self.commands = []
+        self.ignored = []
         self.draws = []
         self.observations = set()
         self.reads, self.writes = set(), set()
@@ -313,7 +314,7 @@ class ScenarioSession:
                 script = self.bindings.get(owner, {"nodes": {}})
                 nodes = script["nodes"]
                 tx = Execution(self, owner, script, key, ordinal, delta)
-                if self.motion is None or not self.motion.execute(tx, key, bool(guard)):
+                if self.motion is None or not self.motion.execute(tx, key, bool(guard), batch):
                     entry = nodes[key]
                     if entry["type"] != "ScenarioEventNode":
                         raise ValueError("invalid entry")
@@ -378,6 +379,8 @@ class ScenarioSession:
                                            for k in tx.draws]))
             if custom is not None and index == 0:
                 self.events[-1]["custom"] = custom
+            if tx.ignored:
+                self.events[-1]["ignored"] = tx.ignored
         for item in following:
             self._enqueue(*item)
 

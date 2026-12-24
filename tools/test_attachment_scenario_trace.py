@@ -50,6 +50,72 @@ def context(data):
 
 
 class TraceTests(unittest.TestCase):
+    def test_resolved_entity_without_switch_continues_but_missing_target_does_not(self):
+        nodes = commands(
+            ("enter", "Event", event("Added")),
+            ("self", "SceneInfo", {"scenarioSceneInfoNode.infoKind": "GetCurrentEntity"}),
+            ("child", "Function", fn("FindChildByName", name=literal("String", "part"))),
+            ("optional", "Function", fn("ActivateState", state=literal("int64", 0))),
+            ("show", "Function", fn("ActivateState", state=literal("int64", 1))))
+        for edge in [("self", "entity", "child", "entity"), ("child", "result", "optional", "entity"),
+                     ("enter", "event", "optional", "exec"), ("optional", "exit", "show", "exec"),
+                     ("self", "entity", "show", "entity")]:
+            connect(nodes, *edge)
+        scene = scene_for(nodes)
+        inputs = [dict(at=0., owner=2, entry="enter")]
+        self.assertEqual(ScenarioSession(scene, []).run(inputs, 1.)["status"], "review")
+        scene["#hierarchy"][0]["#hierarchy"] = [{"id": 5, "name": "part"}]
+        result = ScenarioSession(scene, []).run(inputs, 1.)
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["events"][0]["commands"], [(8, 2, 1)])
+        self.assertEqual(result["events"][0]["ignored"][0]["target"], 5)
+
+    def test_two_finish_receivers_commit_one_equal_switch_or_reject_at_the_boundary(self):
+        nodes = commands(
+            ("enter", "Event", event("Added")), ("end", "Event", event("Motion Fragment Stop")),
+            ("self", "SceneInfo", {"scenarioSceneInfoNode.infoKind": "GetCurrentEntity"}),
+            ("start", "Function", fn("StartAnimation", repeats=literal("int64", 1))),
+            ("show", "Function", fn("ActivateState", state=literal("int64", 1))))
+        for edge in [("self", "entity", "start", "entity"), ("self", "entity", "show", "entity"),
+                     ("enter", "event", "start", "exec"), ("end", "event", "show", "exec")]:
+            connect(nodes, *edge)
+        scene = scene_for(nodes)
+        parts = scene["#hierarchy"][0]["components"]
+        parts["2"] = {"comp.typename": "MotionComponent", "motion.filepath": "take"}
+        finish = {"act.type": 9, "act.event": 3, "act.delay": 0., "act.entityName": "*** Self ***",
+                  "act.switchIndex": 1, "act.stopAfterNRepeats": -1}
+        parts["3"] = {"comp.typename": "ActionComponent", "0000": finish}
+        start = dict(owner=2, at=0., added=True)
+        session = ScenarioSession(scene, [], clips={"take": 2.})
+        accepted = session.run([start], 2.)
+        self.assertEqual(accepted["status"], "ok")
+        self.assertEqual([e["commands"] for e in accepted["events"]], [[(6, 2, 1)], [(8, 2, 1)], []])
+        self.assertEqual(accepted["events"][-1]["ignored"][0]["reason"], "identical finish")
+        self.assertEqual(len(session.seek(1.)["events"]), 1)
+        self.assertEqual(session.seek(2.), accepted)
+        finish["act.switchIndex"] = 0
+        session = ScenarioSession(scene, [], clips={"take": 2.})
+        self.assertEqual(session.run([start], 1.99)["status"], "ok")
+        self.assertEqual(session.seek(2.)["blocked"][0]["reason"], "conflicting event receivers")
+        self.assertFalse(session.switches)
+        # Restarting early cancels the unresolved old finish, not the new start.
+        delayed = ScenarioSession(scene, [], clips={"take": 2.}).run([start, {**start, "at": 1.}], 2.)
+        self.assertEqual([e["at"] for e in delayed["events"]], [0., 1.])
+        self.assertEqual(delayed["status"], "ok")
+
+    def test_custom_stop_ignores_unrelated_repeat_and_activation_fields(self):
+        scene = scene_for({})
+        parts = scene["#hierarchy"][0]["components"]
+        parts["2"] = {"comp.typename": "MotionComponent", "motion.filepath": "take"}
+        action = {"act.event": 2, "act.type": 7, "act.userEventId": "off", "act.entityName": "*** Self ***",
+                  "act.stopAfterNRepeats": 0, "act.delay": 0., "act.stateActivated": 4}
+        parts["3"] = {"comp.typename": "ActionComponent", "0000": action}
+        inputs = [dict(owner=2, at=1., custom="off")]
+        result = ScenarioSession(scene, [], clips={"take": 2.}).run(inputs, 2.)
+        self.assertEqual(result["events"][0]["commands"], [(7, 2, 0)])
+        action["act.type"] = 6
+        self.assertEqual(ScenarioSession(scene, [], clips={"take": 2.}).run(inputs, 2.)["status"], "review")
+
     def test_timed_assignment_crosses_events_and_is_scoped_to_one_execution(self):
         data = json.dumps(random_graph()).encode()
         trace = context(data)

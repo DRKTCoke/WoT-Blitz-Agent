@@ -161,6 +161,10 @@ python tools/export_tank_camouflage.py --runtime-from <full-out-dir> --out <runt
 履带修复、消耗品和联赛等状态。战斗事件先进入战斗待机，联赛状态直接执行对应事件。
 
 场景加载时的 `Added` 动作也在无命名预览状态的静态 GLB 上执行，保留原始延时与重复次数。
+
+车体与挂件共用同一个脚本解释器。车体预设参数按所选状态重建。以节点身份限定父子范围，`FindChildByName` 的存在性分支只查该子树及实际装配的插槽。安装与能否绘制分开，纯车库件不会出现在战斗装配中。`String.Compare` 只接受由当前场景经玩家车辆取得的 `GetAppliedSkinMaterialConfigName` 与字面值的比较。无法证明来源的值保留为未解决输入。只包含即时开关写入且重复初始状态的宿主信号不另建场景。
+
+预设索引的 `preview.source` 与 GLB 场景的 `extras.wotbPreviewSupport.source` 对应车辆主场景相对路径。`schema=1` 的支持记录分别列出 `actionPartial`、`unboundChannels`、`particles` 和汇总 `partial`。单场景在预设上标记，多场景按状态标记。复用同一文件的登记仍须逐条核对场景编号、来源与受限标记。未携带该记录的旧预设仍可读取。
 挂件和涂装的未解析动作使相应状态标记为 `partial`；若动作入口没有可导出的状态，
 现有预览仍报告 `partial`。未绑定的骨骼动画通道同样计入 `partial`。
 用 11.22.0_1 冻结输入对照重导，T21（25889）的车体和 GSOR the TANK（25169）的炮盾雷达

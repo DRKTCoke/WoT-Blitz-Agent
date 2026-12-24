@@ -1,8 +1,24 @@
 """Read deterministic cosmetic preview actions from a client Scenario graph."""
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 from export_tank_camouflage import visit
 from export_tank_glb import entity_components, nested, state_keep_children
+
+
+@dataclass
+class PresetScope:
+    """Only supplied on the body of the configured preview vehicle."""
+    config: str
+    mounts: dict[int, set[str]]
+
+    def contains(self, root, name):
+        if not isinstance(name, str) or not name:
+            raise ValueError("Invalid child name")
+        return name in self.mounts.get(id(root), ()) or any(
+            node.get("name") == name or name in self.mounts.get(id(node), ())
+            for node, _, _ in visit(root))
 
 
 def scenario_parents(scene):
@@ -13,7 +29,7 @@ def scenario_parents(scene):
     return parents
 
 
-def cosmetic_scenario_actions(scene: dict, events: tuple[str, ...], *, finishes=None):
+def cosmetic_scenario_actions(scene: dict, events: tuple[str, ...], *, finishes=None, preset=None):
     """Return direct state/motion commands and events with unsupported graphs."""
     scripts = {key: script for component in scene.get("#sceneComponents", {}).values()
                if isinstance(component, dict) for key, script in component.get("ssc.scripts", {}).items()}
@@ -29,7 +45,7 @@ def cosmetic_scenario_actions(scene: dict, events: tuple[str, ...], *, finishes=
         if not nodes:
             pending.add("")
             continue
-        context = {"parents": parents, "variables": script.get("variables", {})}
+        context = {"parents": parents, "variables": script.get("variables", {}), "preset": preset}
         for entry in nodes.values():
             if entry.get("type") != "ScenarioEventNode":
                 continue
@@ -86,7 +102,7 @@ def cosmetic_scenario_actions(scene: dict, events: tuple[str, ...], *, finishes=
 
 
 def _commands(nodes: dict, owner: dict, entry: dict, *, alarm: bool, parents=None, variables=None,
-              activation=None, execution=None, static_finish=False):
+              activation=None, execution=None, static_finish=False, preset: PresetScope | None = None):
     # Isolated previews cannot borrow values from previous events.
     assigned = {} if execution is None else execution.assigned
     variables = variables or {}
@@ -96,8 +112,10 @@ def _commands(nodes: dict, owner: dict, entry: dict, *, alarm: bool, parents=Non
         return [nodes[link["target"]] for link in node.get("connections", {}).values()
                 if link["pinIn"] == pin_in and (pin_out is None or link["pinOut"] == pin_out)]
 
-    def input_node(node, pin):
+    def input_node(node, pin, output=None):
         source, = links(node, pin)
+        if output is not None and not links(node, pin, output):
+            raise ValueError(f"Invalid output for {pin}")
         return source
 
     def variable(node, kind):
@@ -126,11 +144,11 @@ def _commands(nodes: dict, owner: dict, entry: dict, *, alarm: bool, parents=Non
             raise ValueError(f"Mismatched Scenario input {pin}")
         return value["any.value"]
 
-    def function(node):
+    def function(node, group="Entity"):
         if node["type"] != "ScenarioFunctionNode":
             return None
         data = node["node"]
-        if data.get("scenarioFunctionNode.className") == "Entity":
+        if data.get("scenarioFunctionNode.className") == group:
             return data.get("scenarioFunctionNode.functionName")
         return None
 
@@ -194,6 +212,23 @@ def _commands(nodes: dict, owner: dict, entry: dict, *, alarm: bool, parents=Non
 
     def evaluate(node, visiting):
         data = node["node"]
+        if preset is not None and function(node) == "FindChildByName":
+            root = entity(input_node(node, "entity"))
+            return preset.contains(root, literal(node, "name", "String"))
+        if preset is not None and function(node, "String") == "Compare":
+            config = input_node(node, "1", "result")
+            tank = input_node(config, "tank", "result")
+            scene = input_node(tank, "scene", "scene")
+            if (function(config, "TankComponent") != "GetAppliedSkinMaterialConfigName"
+                    or function(tank, "Scene") != "GetPlayerTankComponent"
+                    or scene["type"] != "ScenarioSceneInfoNode"
+                    or scene["node"].get("scenarioSceneInfoNode.infoKind") != "GetCurrentScene"
+                    or links(node, "2")):
+                raise ValueError("Unsupported preset source")
+            expected = literal(node, "2", "String")
+            if not isinstance(expected, str):
+                raise ValueError("Invalid preset name")
+            return preset.config == expected
         if node["type"] == "ScenarioGetVarNode":
             if execution is not None:
                 execution.reads.add(("var", data["scenarioGetVarNode.varPath"]))
@@ -283,10 +318,18 @@ def _commands(nodes: dict, owner: dict, entry: dict, *, alarm: bool, parents=Non
         components = entity_components(target)
         if kind == "ActivateState":
             value = literal(node, "state", "int64")
+            if type(value) is not int or not -1 <= value < (1 << 31):
+                raise ValueError("Invalid Scenario switch index")
             if "StateSwitcherComponent" not in components:
-                raise ValueError("missing state switch on target entity")
+                # WGC Entity.ActivateState (0x76a440) checks the returned
+                # component. This does not license a missing entity lookup.
+                if execution is None or id(target) not in execution.session.targets:
+                    raise ValueError("missing state switch on target entity")
+                execution.ignored.append({"kind": kind, "target": target["id"], "reason": "no switch"})
+                queue[0:0] = links(node, "exit", "exec")
+                continue
             switch = components["StateSwitcherComponent"]
-            if type(value) is not int or (value != -1 and switch.get(f"ssc.state{value}") is None):
+            if value != -1 and switch.get(f"ssc.state{value}") is None:
                 raise ValueError("Invalid Scenario switch index")
             changed = overrides.get(id(switch), switch.get("ssc.activeState")) != value
             overrides[id(switch)] = value

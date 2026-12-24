@@ -4,6 +4,7 @@ import hashlib
 import json
 from math import isfinite
 
+from export_attachment_motion import playback_clock
 from export_tank_glb import entity_components
 
 
@@ -125,6 +126,7 @@ class MotionCallbacks:
         self.actions = {}
         self.loops = {}
         self.invalid = set()
+        finishes = {}
         for owner, entity in session.owners.items():
             comps = entity_components(entity)
             if "MotionComponent" not in comps:
@@ -154,28 +156,23 @@ class MotionCallbacks:
                     self.loops[owner] = frame
                     self.callbacks[owner].append("ActionComponent/loop")
                 else:
-                    self.invalid.add(owner)
+                    finishes[owner] = raw
         actions, _ = component_actions(session.scene)
         self.bound = BoundActions(session, actions)
         by_owner = defaultdict(list)
         for action in actions:
             if action.finish_owner is not None:
                 by_owner[action.finish_owner].append(action)
-        for owner in list(self.invalid):
+        for owner, rows in finishes.items():
             entity = session.owners[owner]
             actions = by_owner[id(entity)]
-            if len(actions) != 1 or actions[0].delay or self.callbacks[owner]:
+            if len(rows) != 1 or len(actions) != 1 or actions[0].delay:
+                self.invalid.add(owner)
                 continue
             raw = entity_components(entity)["ActionComponent"]
-            names = [name for name, row in raw.items() if isinstance(row, dict) and row.get("act.event") in (3, 8)]
-            if len(names) != 1:
-                continue
-            key = "ActionComponent/" + names[0]
-            if key in session.bindings.get(owner, {}).get("nodes", {}):
-                continue
+            key = "ActionComponent/" + next(name for name, row in raw.items() if row is rows[0])
             self.callbacks[owner].append(key)
             self.actions[owner, key] = actions[0]
-            self.invalid.remove(owner)
 
     def clocks(self, session):
         clocks = []
@@ -188,9 +185,7 @@ class MotionCallbacks:
                 continue
             rate = motion.get("motion.playbackRate", 1.)
             rewind = motion.get("simpleMotion.rewindOnFinish", False)
-            if type(rewind) is not bool or not all(
-                    type(v) in (int, float) and isfinite(v) and v > 0 for v in (rate, duration)):
-                raise ValueError("invalid source motion clock")
+            playback_clock(duration, rate, rewind)
             clocks.append([owner, duration, rate, rewind])
         return clocks
 
@@ -206,7 +201,7 @@ class MotionCallbacks:
                 return False
         return True
 
-    def execute(self, tx, key, finishing):
+    def execute(self, tx, key, finishing, batch):
         owner = tx.owner
         obj = tx.session.owners[owner]
         if self.bound.execute(tx, key):
@@ -221,7 +216,17 @@ class MotionCallbacks:
         action = self.actions.get((owner, key)) if finishing else None
         if not action:
             return False
-        tx.switch(action.targets[0], action.switch_index)
+        switch = action.targets[0]
+        # A bound component reset can accompany a scripted finish. Collapse
+        # only a single identical request and only if no receiver read it.
+        # All other writes go through the normal transactional conflict check.
+        writes = [value for prev, _ in batch for kind, target, value in prev.commands
+                  if kind == 8 and target is switch]
+        if writes == [action.switch_index] and not any(("switch", id(switch)) in prev.reads for prev, _ in batch):
+            tx.ignored.append({"kind": "ActivateState", "target": tx.session.targets[id(switch)],
+                               "reason": "identical finish"})
+        else:
+            tx.switch(switch, action.switch_index)
         return True
 
     def _deadlines(self, session, owner, events, at, revisions, clocks):
@@ -229,16 +234,17 @@ class MotionCallbacks:
         motion = entity_components(obj)["MotionComponent"]
         duration = self.clips.get(motion["motion.filepath"])
         rate = motion.get("motion.playbackRate", 1.)
-        if not all(type(v) in (float, int) and isfinite(v) and v > 0 for v in (duration, rate)):
-            raise ValueError("unsupported or missing file-backed finish clock")
+        playback_clock(duration, rate, motion.get("simpleMotion.rewindOnFinish", False))
         last, frame, rate, live, guard, held_seek = clocks.get(owner, (at, 0., rate, False, (), False))
         ended = False
         if live:
             live = all(revisions.get(i, 0) == stamp for i, stamp in guard)
-            frame += (at - last) * rate
-            if frame >= duration:
+            if rate and at >= last + (duration - frame) / rate:
+                frame = duration
                 live = False
                 ended = True
+            else:
+                frame += (at - last) * rate
         sought = held_seek
         for kind, value in events:
             if kind == "MotionUpdateSpeed":

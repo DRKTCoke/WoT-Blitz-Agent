@@ -17,7 +17,9 @@ from typing import Iterator
 
 import numpy as np
 
-from export_map_ambient_sprites import ATTACHMENT_BLENDING, _atlas, _curve_keys, _emission_quat, _emitter, _particle_sprite, _soft_depth_slope
+from export_map_ambient_sprites import (ATTACHMENT_BLENDING, _atlas, _curve_keys, _emission_quat,
+                                        _emitter, _particle_sprite, _rate_loop, _rate_window, _simplified_simple_force,
+                                        _soft_depth_slope)
 from attachment_particle_sockets import particle_socket_poses
 from export_tank_glb import (
     Geometry, compose_static, decode_bytes, entity_components, is_pose_node, matrix_trs, nested,
@@ -194,7 +196,7 @@ def _stretch_orientation(direction) -> list[float] | None:
     ``velocity x cameraDirection``.  The direction is constant for the
     supported layers (no forces), so the quad is baked with its long axis
     along the velocity and a stable width axis perpendicular to world up.
-    The camera-dependent roll about that axis remains an approximation.
+    The viewer rebuilds the width from this basis and each draw's camera.
     """
     if not (isinstance(direction, (list, tuple, np.ndarray)) and len(direction) == 3
             and all(isinstance(v, (int, float)) and np.isfinite(v) for v in direction)):
@@ -231,6 +233,18 @@ def _emitted_direction(emitter: dict, matrix: np.ndarray):
     if not np.isfinite(magnitude) or magnitude < 1e-8:
         return None
     return direction / magnitude
+
+
+def _single_pulse(layer, start, end, life, duration):
+    """One single-particle birth per authored window, no simulated RNG."""
+    gap = layer.get("deltaTime", 0.)
+    finish = layer.get("loopEndTime")
+    if (not layer.get("isLooped") or not layer.get("isSingle")
+            or any(layer.get(k) for k in ("lifeVariation", "deltaVariation", "loopVariation"))
+            or not all(type(v) in (int, float) and math.isfinite(v) for v in (gap, finish))
+            or not 1 / 60 <= end - start <= life <= gap or min(finish, duration) < end):
+        return None
+    return {"gap": gap, "finish": min(finish, duration)}
 
 
 def _sprite_entry(layer: dict, emitter: dict, position, basis, texture, frames,
@@ -343,15 +357,23 @@ def _sprite_entry(layer: dict, emitter: dict, position, basis, texture, frames,
                     "enableFlowAnimation", "flowSpeedVariation", "flowOffsetVariation",
                     "flowSpeedOverLife", "flowOffsetOverLife"))):
             return None
-    if any(layer.get(k) for k in ("enableUvScale", "enableUvScroll")):
-        if not layer.get("enableFlow"):
+    uv = {}
+    for enabled, key, default in (("enableUvScale", "uvScale", [1., 1.]), ("enableUvScroll", "uvScrollSpeed", [0., 0.])):
+        if not layer.get(enabled):
+            continue
+        value = layer.get(key)
+        if (value is not None and (not isinstance(value, list) or len(value) != 2
+                                    or not all(type(v) in (int, float) and np.isfinite(v) for v in value))):
             return None
-        for key in ("uvScale", "uvScrollSpeed"):
-            value = layer.get(key)
-            if value is not None and not (
-                    isinstance(value, list) and len(value) == 2
-                    and all(isinstance(v, (int, float)) and np.isfinite(v) for v in value)):
+        if not layer.get("enableFlow"):
+            if layer.get(key + "Variation") or layer.get(key + "OverLife"):
                 return None
+            if value is not None and value != default:
+                sampler = layer.get("spriteSampler")
+                if sampler not in (0x201150, 0x201151, 0x201154, 0x201155):
+                    return None
+                uv[key] = value
+                uv["uvClamp"] = [sampler & 3, (sampler >> 2) & 3]
     if layer.get("enableMask") is True:
         if (not isinstance(layer.get("maskSpritePath"), str)
                 or any(layer.get(k) for k in (
@@ -366,19 +388,27 @@ def _sprite_entry(layer: dict, emitter: dict, position, basis, texture, frames,
                 or any(layer.get(k) is not None and not isinstance(layer.get(k), (int, float))
                        for k in ("noiseScaleVariation", "noiseUScrollSpeedVariation",
                                  "noiseVScrollSpeedVariation"))
-                or any(layer.get(k) for k in (
-                    "noiseScaleOverLife", "noiseUScrollSpeedOverLife",
-                    "noiseVScrollSpeedOverLife"))):
+                or (layer.get("noiseScaleOverLife") is not None
+                    and _particle_segments(layer["noiseScaleOverLife"]) is None)
+                or any(layer.get(k) is not None and (type(layer[k]) not in (int, float)
+                                                     or not math.isfinite(layer[k])) for k in
+                       ("noiseUScrollSpeedOverLife", "noiseVScrollSpeedOverLife"))):
             return None
     effect_duration = float(duration)
+    pulse = None
     if layer.get("isLooped") is True:
         loop_end = layer.get("loopEndTime")
+        gap = layer.get("deltaTime", 0.)
         if (not isinstance(loop_end, (int, float)) or not np.isfinite(loop_end) or loop_end <= start
-                or any(layer.get(k) for k in
-                       ("deltaTime", "deltaVariation", "loopVariation"))):
+                or layer.get("deltaVariation") or layer.get("loopVariation")):
             return None
-        end = loop_end
-        effect_duration = float(loop_end)
+        if gap:
+            pulse = _single_pulse(layer, start, end, life, duration)
+            if not native_life or not pulse:
+                return None
+        else:
+            end = loop_end
+            effect_duration = float(loop_end)
     pivot = layer.get("pivotPoint3d") or (0.0, 0.0, 0.0)
     if not (len(pivot) == 3 and all(np.isfinite(v) for v in pivot)):
         return None
@@ -403,8 +433,14 @@ def _sprite_entry(layer: dict, emitter: dict, position, basis, texture, frames,
     if stretch_quat is not None:
         entry["basis"] = stretch_quat
         entry["nativeRotation"] = [0.0, 0.0, stretch_angle]
+        if (native_life and not layer.get("velocityVariation") and layer.get("velocityOverLife") is None
+                and not emitter.get("emissionRange") and not emitter.get("emissionVelocityVector")):
+            entry["stretchSpeed"] = velocity * math.hypot(*emitter.get("emissionVector", [0., 0., 1.]))
     elif basis is not None:
         entry["basis"] = basis
+    entry.update(uv)
+    if pulse is not None:
+        entry["singleLoop"] = pulse
     if alpha_segments is not None:
         entry["alphaSegments"] = alpha_segments
     if native_life:
@@ -573,7 +609,7 @@ def _mesh_particle_entry(layer, emitter, transform, position, scale, duration, o
 def _stationary_mesh_entry(layer, emitter, transform, position, scale, duration, offset, *, allow_overlap=False):
     """Stationary, Z-facing meshes with a single particle or nonoverlapping births."""
     if (emitter.get("type") != 0 or emitter.get("shortEffect") or emitter.get("generateOnSurface")
-            or layer.get("particleOrientation") != 8 or layer.get("cullMode") != 2
+            or layer.get("particleOrientation") != 8 or layer.get("cullMode") not in (0, 2)
             or not all(layer.get(k) is True for k in ("inheritPosition", "inheritChangesRotation"))
             or any(layer.get(k) for k in (
                 "velocity", "velocityVariation", "velocityOverLife", "lifeVariation", "forces",
@@ -582,14 +618,15 @@ def _stationary_mesh_entry(layer, emitter, transform, position, scale, duration,
                 "enableNoise", "enableAlphaRemap", "enableVertexAnimation", "useFresToAlpha",
                 "useThreePointGradient", "useVertexColor", "softParticles", "enableFog", "foregroundEffect",
                 "enableMaskUvScale", "enableMaskUvScroll", "waterDeformation",
-            )) or layer.get("blending") != 3):
+            )) or layer.get("blending") not in (1, 3)):
         return None
     single = layer.get("isSingle") is True
     start, end, life = (layer.get(k) for k in ("startTime", "endTime", "life"))
     if not (all(isinstance(v, (int, float)) and np.isfinite(v) for v in (start, end, life))
             and 0 <= start < end and life > 0):
         return None
-    if layer.get("isLooped"):
+    pulse = _single_pulse(layer, start, end, life, duration)
+    if layer.get("isLooped") and not pulse:
         if any(layer.get(k) for k in ("deltaTime", "deltaVariation", "loopVariation")):
             return None
         end = layer.get("loopEndTime")
@@ -651,12 +688,17 @@ def _stationary_mesh_entry(layer, emitter, transform, position, scale, duration,
     basis = transform[:3, :3] / scale
     particle[:3, :3] = basis @ np.diag(np.asarray(size) * multiplier)
     particle[:3, 3] = position
-    row = {"matrix": particle.T.ravel().tolist(), "sortOrigin": position.tolist(), "blend": "additive",
+    row = {"matrix": particle.T.ravel().tolist(), "sortOrigin": position.tolist(),
+           "blend": ATTACHMENT_BLENDING[layer["blending"]], "doubleSided": layer["cullMode"] == 0,
            "color": color, "alphaRamp": ramp, "alphaSteps": steps, "single": single,
            "rate": rate, "life": life, "start": start, "end": end, "duration": duration, "offset": offset,
            "fps": fps, "loopFrames": layer.get("loopSpriteAnimation") is not False,
            "blendFrames": layer.get("enableFrameBlend") is True}
+    if pulse:
+        row["singleLoop"] = pulse
     if size_curve is not None:
+        if life > 6:  # The consumer accepts at most 361 keys.
+            return None
         step = 1 / 60
         keys = []
         for index in range(math.ceil(life / step) + 1):
@@ -814,16 +856,17 @@ def _styled_mesh_entries(layer, emitter, transform, position, scale, duration, o
     if (emitter.get("type") != 0 or emitter.get("shortEffect") or orient not in (1, 8, 24)
             or layer.get("cullMode") not in (0, 2) or layer.get("blending") not in (1, 3)
             or layer.get("inheritPosition") is not True or layer.get("inheritChangesRotation") is not True
-            or not any(layer.get(k) for k in ("enableFlow", "enableNoise", "enableMask", "enableUvScale", "enableUvScroll"))
             or any(layer.get(k) for k in (
                 "velocity", "velocityVariation", "velocityOverLife", "forces", "simplifiedForces", "applyGlobalForces",
                 "sizeVariation3d", "lifeVariation", "isLong", "useThreePointGradient",
                 "enableAlphaRemap", "enableFlowAnimation", "enableNoiseAnimation",
+                "foregroundEffect", "waterDeformation",
+            )) or (layer.get("enableFlow") and any(layer.get(k) for k in (
                 "flowSpeedVariation", "flowOffsetVariation", "flowSpeedOverLife", "flowOffsetOverLife",
+            ))) or (layer.get("enableNoise") and any(layer.get(k) for k in (
                 "noiseScaleVariation", "noiseUScrollSpeedVariation", "noiseVScrollSpeedVariation",
                 "noiseScaleOverLife", "noiseUScrollSpeedOverLife", "noiseVScrollSpeedOverLife",
-                "foregroundEffect", "waterDeformation",
-            )) or (not single and layer.get("numberVariation")) or any(layer.get("pivotPoint3d") or ())):
+            ))) or (not single and layer.get("numberVariation")) or any(layer.get("pivotPoint3d") or ())):
         return None
     deform = layer.get("enableVertexAnimation") is True
     rate = 1 if single else layer.get("number")
@@ -831,7 +874,8 @@ def _styled_mesh_entries(layer, emitter, transform, position, scale, duration, o
     if not (all(isinstance(v, (int, float)) and np.isfinite(v) for v in (rate, start, end, life))
             and rate > 0 and 0 <= start < end and start < duration and 0 < life <= 6):
         return None
-    if layer.get("isLooped"):
+    pulse = None if deform else _single_pulse(layer, start, end, life, duration)
+    if layer.get("isLooped") and not pulse:
         if not single or life < duration or (not deform and any(
                 layer.get(k) for k in ("deltaTime", "deltaVariation", "loopVariation"))):
             return None
@@ -916,6 +960,10 @@ def _styled_mesh_entries(layer, emitter, transform, position, scale, duration, o
                      "single": True, "rate": rate, "life": life, "start": birth, "end": birth + life,
                      "duration": duration, "offset": offset,
                "motion": {"step": step, "keys": keys, "facing": None if orient == 1 else basis.T.ravel().tolist()}}
+        if pulse:
+            row.update(singleLoop=pulse, end=end)
+        elif single and not deform and not layer.get("isLooped"):
+            row["end"] = min(end, duration)
         if vertex_birth is not None:
             row["vertexBirth"] = vertex_birth
         rows.append(row)
@@ -923,11 +971,12 @@ def _styled_mesh_entries(layer, emitter, transform, position, scale, duration, o
 
 
 def _native_mesh_sampler(glb, texture, sampler):
-    # The client uses repeat (0x201150) or clamp in both axes (0x201155).
-    if sampler not in (0x201150, 0x201155):
+    # SamplerState::Sampler (rhi_Type.h) stores U and V in two bits each.
+    if sampler not in (0x201150, 0x201151, 0x201154, 0x201155):
         raise ValueError("Unsupported native particle sampler")
-    if sampler == 0x201155:
-        clamp = {**glb.samplers[0], "wrapS": 33071, "wrapT": 33071}
+    if sampler != 0x201150:
+        clamp = {**glb.samplers[0], "wrapS": 33071 if sampler & 1 else 10497,
+                 "wrapT": 33071 if sampler & 4 else 10497}
         if clamp not in glb.samplers:
             glb.samplers.append(clamp)
         glb.textures[texture]["sampler"] = glb.samplers.index(clamp)
@@ -1046,7 +1095,12 @@ def _rate_sprite_layer(layer):
     if isinstance(simple, list) and len(simple) == 1 and life is not None and life <= 6:
         force = simple[0]
         line = force.get("force")
-        if (isinstance(line, list) and len(line) == 4 and line[0] == 2
+        if force.get("forceIsActive") is False:
+            result["simplifiedForces"] = []
+        elif simple_force := _simplified_simple_force(layer):
+            result["_simpleForce"] = simple_force
+            result["simplifiedForces"] = []
+        elif (isinstance(line, list) and len(line) == 4 and line[0] == 2
                 and not force.get("forceOverLife") and isinstance(force.get("worldAlign"), bool)):
             axes = [_curve_keys(axis) for axis in line[1:]]
             if all(axis and len(axis) <= 8 for axis in axes):
@@ -1779,26 +1833,22 @@ def _particle_joint_bindings(scene: dict, joints_by_entity: dict[int, dict[str, 
     return bindings
 
 
-def _rate_window(entry, layer, repeats, segmented):
-    """A short emission period can be independent of a long effect or particle life."""
-    if repeats is None and not segmented and (layer.get("isLooped") is not False or "endTime" not in layer):
-        return
-    start = layer.get("startTime", 0.)
-    end = min(layer.get("endTime", entry["duration"]), entry["duration"])
-    life = entry["life"] + entry["lifeVariation"]
-    if repeats is not None:
-        entry["repeatCount"] = repeats
-    elif not segmented:
-        # An indefinitely repeating effect can still have a non-looping
-        # layer. Reuse its slots only if they expire before their next birth.
-        if (entry.get("countVariation")
-                or not 0 <= start < end < entry["duration"] or life > entry["duration"]
-                or (end - start) * entry["count"] < 1):
-            return
-    if 0 < end - start <= life:
-        entry["spawnWindow"] = [float(start), float(end)]
-    elif repeats is not None and end > start:
-        entry["birthWindow"] = [float(start), float(end)]
+def _fixed_force_basis(entry, pose, original_axes, scale, offset, times):
+    """A local force needs the same facing throughout integration, not just at birth."""
+    force = entry.get("simpleForce")
+    if not force or force["world"]:
+        return True
+    # Match the shader's 60 Hz velocity updates. A fractional last step has
+    # no subsequent displacement. Reject motion between the birth samples.
+    steps = math.ceil((entry["life"] + entry["lifeVariation"]) * 60)
+    if steps > 360 or len(times) * (steps + 1) * entry["repeatCount"] > 65536:
+        return False
+    for birth in times:
+        for step in range(steps + 1):
+            axes = pose(offset + birth + step / 60)[:3, :3] / scale
+            if not np.allclose(axes, original_axes, rtol=1e-6, atol=1e-6):
+                return False
+    return True
 
 
 def _finite_spawn_windows(entry: dict) -> list[dict]:
@@ -1823,21 +1873,31 @@ def _socket_rate_windows(entry, socket_pose, emitter_matrix, scale):
     """Bake object-space pose deltas for the explicit births of a finite rate layer."""
     window = entry.get("spawnWindow") or entry.get("birthWindow")
     repeats = entry.get("repeatCount")
-    if window is None or repeats is None or entry.get("prewarm") or entry.get("countVariation") or entry.get("simpleForce"):
+    if window is None or repeats is None or entry.get("prewarm"):
         return []
     start, end = window
-    count = math.floor((end - start) * entry["count"])
-    if not 0 < count <= 8192:  # The rate renderer's per-emitter instance budget.
+    # Variable rate draws come from the preview host. Sample one pose for
+    # each integration step, including the final fractional step. A variable
+    # number of births can share the same pose, including none at all.
+    variable = bool(entry.get("countVariation"))
+    count = math.ceil((end - start) * 60) if variable else math.floor((end - start) * entry["count"])
+    if (not 0 < repeats <= 64 or not 0 < count <= 8192
+            or (end - start) * (entry["count"] + entry.get("countVariation", 0.)) >= 8193
+            or count * repeats > 65536):
         return []
     period = entry["duration"]
     duration = max(period, end + entry["life"] + entry["lifeVariation"])
     original_axes = emitter_matrix[:3, :3] / scale
+    times = [min(end, start + (i + 1) / 60) if variable else start + (i + 1) / entry["count"]
+             for i in range(count)]
     rows = []
     for cycle in range(repeats):
         offset = entry["offset"] + cycle * period
+        if not _fixed_force_basis(entry, socket_pose, original_axes, scale, offset, times):
+            return []
         poses = []
-        for i in range(count):
-            pose = socket_pose(offset + start + (i + 1) / entry["count"])
+        for at in times:
+            pose = socket_pose(offset + at)
             sampled_scale = _uniform_scale(pose)
             if sampled_scale is None or not math.isclose(sampled_scale, scale, rel_tol=1e-6, abs_tol=1e-6):
                 return []
@@ -1845,9 +1905,13 @@ def _socket_rate_windows(entry, socket_pose, emitter_matrix, scale):
             if rotation is None:
                 return []
             poses.append([*(pose[:3, 3] - entry["position"]).tolist(), *rotation])
-        row = {**entry, "spawnWindow": window, "duration": duration, "offset": offset, "repeatCount": 1,
-               "socketBirthPoses": poses}
-        row.pop("birthWindow", None)
+        row = {**entry, "duration": duration, "offset": offset, "repeatCount": 1}
+        if variable:
+            row.pop("spawnWindow", None)
+            row.update(birthWindow=window, mapSingleCycle=True, socketStepPoses=poses)
+        else:
+            row.pop("birthWindow", None)
+            row.update(spawnWindow=window, socketBirthPoses=poses)
         rows.append(row)
     return rows
 
@@ -2359,6 +2423,13 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                                         + float(layer.get("noiseScaleVariation", 0) or 0) * noise_rng.random())
                             noise = {"texture": texture_id, "rect": rects[0][:4],
                                      "speed": speed, "strength": strength}
+                            if layer.get("noiseScaleOverLife") is not None:
+                                noise["strengthCurve"] = _particle_segments(layer["noiseScaleOverLife"])
+                            if layer.get("enableNoiseScroll"):
+                                noise["offset"] = speed
+                                noise["speed"] = [v * (1 if layer.get(k) is None else layer[k])
+                                                  for v, k in zip(speed, ("noiseUScrollSpeedOverLife",
+                                                                         "noiseVScrollSpeedOverLife"))]
                             for entry in fixed:
                                 entry["noise"] = noise
                         if layer.get("enableMask") is True:
@@ -2410,6 +2481,20 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                     continue
                 segments = _alpha_segments(layer.get("alphaOverLife"))
                 rate_layer = _rate_sprite_layer(layer)
+                # The effect's restart clears these layers. Arbitrary force
+                # windows and moving sockets require a separate local clock.
+                loop = None
+                if (effect.get("pe.clearOnRestart") is True and repeats is None and not socket_bound
+                        and not layer.get("forces") and not layer.get("simplifiedForces")):
+                    loop = _rate_loop(layer, duration, clear_on_restart=True)
+                    if loop:
+                        rate_layer["isLooped"] = False
+                if layer.get("isLong") and layer.get("particleOrientation") == 0:
+                    rate_layer["particleOrientation"] = 1
+                pivot = layer.get("pivotPoint3d")
+                if (isinstance(pivot, list) and len(pivot) == 3 and pivot[2] == 0
+                        and all(type(v) in (int, float) and math.isfinite(v) for v in pivot)):
+                    rate_layer["pivotPoint3d"] = [0., 0., 0.]
                 if segments is not None:
                     rate_layer["alphaOverLife"] = None
                 entry = _particle_sprite(rate_layer, emitter, allow_inherit=True,
@@ -2426,6 +2511,14 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                         used_relaxed = True
                         stats["approximate_sprite_layer"] += 1
                 elif entry is not None:
+                    if pivot and any(pivot):
+                        entry["pivot"] = pivot[:2]
+                    if layer.get("isLong"):
+                        stretch = [layer.get("scaleVelocityBase"), layer.get("scaleVelocityFactor")]
+                        if not all(type(v) in (float, int) and math.isfinite(v) for v in stretch):
+                            stats["unsupported"] += 1
+                            continue
+                        entry["stretchVelocity"] = stretch
                     if force_data := rate_layer.get("_constantForces"):
                         entry["constantForces"] = force_data
                     if "_simpleForce" in rate_layer:
@@ -2458,7 +2551,13 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                     entry["alphaSegments"] = segments
                     if used_relaxed and layer.get("forces") and not render_layer.get("forces"):
                         stats["approximate_particle_forces"] += 1
-                _rate_window(entry, layer, repeats, segments is not None)
+                if loop and not used_relaxed:
+                    if loop["finish"] * (entry["count"] + entry["countVariation"]) >= 8193:
+                        stats["unsupported"] += 1
+                        continue
+                    entry.update(layerLoop=loop, birthWindow=[layer["startTime"], layer["endTime"]])
+                else:
+                    _rate_window(entry, layer, repeats, segments is not None, clear=effect.get("pe.clearOnRestart"))
                 if start_from:
                     entry["prewarm"] = start_from
                 if soft_slope is not None:

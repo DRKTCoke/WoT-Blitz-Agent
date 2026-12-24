@@ -11,7 +11,7 @@ from export_tank_glb import entity_components
 
 def schedule_actions(actions, events, source, particle_loop_times):
     """Stable event order within the supplied preview. Never synthesize random input."""
-    from export_attachment_motion import read_attachment_clip
+    from export_attachment_motion import playback_clock, read_attachment_clip
 
     direct, activated, finished = defaultdict(list), defaultdict(list), defaultdict(list)
     started = defaultdict(list)
@@ -106,16 +106,16 @@ def schedule_actions(actions, events, source, particle_loop_times):
             if not finished[owner]:
                 continue
             motion = entity_components(entity)["MotionComponent"]
-            if source is None or action.repeats != 1 or motion.get("motion.playbackRate", 1.) != 1.:
+            if source is None or action.repeats != 1:
                 partial = True
                 continue
             try:
                 file = source.parent / (motion["motion.filepath"] + ".dvpl")
                 if file not in durations:
                     durations[file], _ = read_attachment_clip(file)
-                duration = durations[file]
-                if not isfinite(duration) or duration <= 0:
-                    raise ValueError("Invalid fragment duration")
+                clock = playback_clock(durations[file], motion.get("motion.playbackRate", 1.),
+                                       motion.get("simpleMotion.rewindOnFinish", False))
+                duration = clock["duration"] / clock["playbackRate"]
             except (KeyError, OSError, TypeError, ValueError):
                 partial = True
                 continue

@@ -1490,6 +1490,8 @@ def export_visual(sc2_path: pathlib.Path, glb: Glb, tex: TexStore, mode: str, st
                 "joints": {uid: joint_nodes[i] for i, uid in enumerate(uids)},
                 "skin": skin_index,
                 "motion": motion,
+                "playbackRate": comps["MotionComponent"].get("motion.playbackRate", 1.),
+                "rewindOnFinish": comps["MotionComponent"].get("simpleMotion.rewindOnFinish", False),
             }
             stats.setdefault("attachmentSkins", []).append(skin_record)
             stats["attachment_skin_joints"] = stats.get("attachment_skin_joints", 0) + len(joint_nodes)
