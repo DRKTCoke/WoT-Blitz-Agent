@@ -84,10 +84,18 @@ def _color(layer, segments):
     return channels
 
 
+def first_tick(seconds, *, strict=True):
+    # Compare tick / 60 with the source value, just as a per-tick loop
+    # would. Multiplication can land on either side of an exact boundary.
+    tick = round(seconds * 60)
+    advance = tick / 60 <= seconds if strict else tick / 60 < seconds
+    return tick + int(advance)
+
+
 def _births(layer, clock, start, end, duration, life):
     """Single layers refill only after death. Bind finite rate bursts one row per birth."""
-    first = math.floor(start * 60) + 1
-    last = math.floor(min(end, duration) * 60)
+    first = first_tick(start)
+    last = first_tick(min(end, duration)) - 1
     if first > last:
         return None
     if layer.get("isSingle") is True:
@@ -101,7 +109,7 @@ def _births(layer, clock, start, end, duration, life):
             if layer.get("deltaVariation") or layer.get("loopVariation"):
                 gap_spread = _number(layer.get("deltaVariation", 0.))
                 active_spread = _number(layer.get("loopVariation", 0.))
-                shortest = math.floor((gap + (end - start)) * 60) + 1
+                shortest = first_tick(gap + (end - start))
                 if (finish * 60 / shortest >= 65536 or not 0 <= gap_spread <= 1e6
                         or not 0 <= active_spread <= 1e6):
                     return None
@@ -110,7 +118,7 @@ def _births(layer, clock, start, end, duration, life):
         # Bound the number of births even under the shortest possible life.
         # A steady window with constant lifetime is random-access.
         direct = not clock["lifeSpread"] and finish <= end
-        if not direct and (finish - start) * 60 / math.ceil(life * 60) >= 65536:
+        if not direct and (finish - start) * 60 / first_tick(life, strict=False) >= 65536:
             return None
         return [None]
     if layer.get("isSingle") is not False or layer.get("isLooped") or last - first >= 60 * 1024:

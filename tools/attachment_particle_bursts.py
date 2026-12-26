@@ -132,6 +132,7 @@ def stationary_burst(layer, emitter, duration, offset, matrix, position, lod, re
     ParticleEffectSystem appends the inner groups to the list it is iterating.
     Their first update sees the parent at age zero, including a zero birth size.
     """
+    from attachment_particle_timeline import first_tick
     from export_attachment_particles import _child_lod, _matrix_quat, _particle_segments, _uniform_scale
 
     inner = layer.get("innerEmitter") or {}
@@ -145,8 +146,9 @@ def stationary_burst(layer, emitter, duration, offset, matrix, position, lod, re
     start, end, life = layer["startTime"], layer["endTime"], layer["life"]
     if not all(map(_scalar, (start, end, life))) or not 0 <= start < end <= duration or not 0 < life <= 6:
         return []
-    at = (math.floor(start * 60) + 1) / 60
-    if at > end or at + life <= end:
+    tick = first_tick(start)
+    at = tick / 60
+    if at > end or (tick + first_tick(life, strict=False)) / 60 <= end:
         return []
     size, spread = layer.get("size3d", [1., 1., 0.]), layer.get("sizeVariation3d", [0.] * 3)
     if len(size) != 3 or len(spread) != 3 or not all(_scalar(x) and x >= 0 for x in (*size, *spread)):

@@ -52,6 +52,16 @@ class MeshTimelineTests(unittest.TestCase):
         self.assertEqual(motion["noise"]["curves"][0], entry["alphaSegments"])
         self.assertEqual(motion["uvScrollSpeed"]["spread"], [1., 2.])
 
+    def test_rate_ticks_exclude_exact_start_and_include_exact_end(self):
+        def ticks(start, end):
+            rows = self.entry(isSingle=False, startTime=start, endTime=end, number=60.)
+            return [row["motion"]["birthTick"] for row in rows or ()]
+        self.assertEqual(ticks(2.05, 2.1), [124, 125, 126])
+        self.assertEqual(ticks(2., 2.05), [121, 122, 123])
+        self.assertEqual(ticks(2., np.nextafter(2.05, 0.).item()), [121, 122])
+        self.assertEqual(ticks(np.nextafter(2.05, 0.).item(), 2.05), [123])
+        self.assertEqual(ticks(2.05, np.nextafter(2.05, 3.).item()), [])
+
     def test_point_and_rect_finite_rate_births_are_distinct_and_bounded(self):
         rows = self.entry({"type": 1, "size": [2., 3., 4.]}, isSingle=False, number=3.)
         self.assertEqual([r["motion"]["birthTick"] for r in rows], [20, 40, 60])
@@ -112,6 +122,9 @@ class StationaryChildTests(unittest.TestCase):
                                     lambda _: (7, [[0., 0., 1., 1., 0., 0., 1., 1.]]))
         result, = rows()
         self.assertAlmostEqual(result["offset"], 1.25 + 1 / 60)
+        later, = rows(startTime=2.05, endTime=2.1)
+        self.assertEqual(later["offset"], .25 + 124 / 60)
+        self.assertFalse(rows(startTime=2.05, endTime=2.051))
         self.assertTrue(result["parentBurst"]["sameTick"])
         self.assertEqual(result["alphaSegments"]["hold"], [1, 0])
         self.assertEqual(result["parentBurst"]["scale"][0]["keys"][0][1], 0.)
