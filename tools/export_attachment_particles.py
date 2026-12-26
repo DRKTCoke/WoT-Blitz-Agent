@@ -20,6 +20,7 @@ import numpy as np
 from export_map_ambient_sprites import (ATTACHMENT_BLENDING, _atlas, _curve_keys, _emission_quat,
                                         _emitter, _particle_sprite, _rate_loop, _rate_window, _simplified_simple_force,
                                         _soft_depth_slope)
+from attachment_particle_timeline import single_sprite_motion, timed_mesh_entries
 from attachment_particle_sockets import particle_socket_poses
 from export_tank_glb import (
     Geometry, compose_static, decode_bytes, entity_components, is_pose_node, matrix_trs, nested,
@@ -32,6 +33,27 @@ class EffectStart:
     delay: float
     once: bool
     repeats: int | None = None
+    cues: tuple[tuple[float, bool], ...] = ()
+
+    def cue(self, time: float, enabled: bool) -> EffectStart | None:
+        """Record an immediate stop or a clearing restart on the host timeline."""
+        rows = self.cues or ((self.delay, True),)
+        if time < rows[-1][0]:
+            raise ValueError("Unordered effect cue")
+        if time == rows[-1][0]:
+            rows = rows[:-1]
+        if not rows and not enabled:
+            return None
+        if enabled or rows[-1][1]:
+            rows = (*rows, (time, enabled))
+        if len(rows) > 256:
+            raise ValueError("Excessive effect cues")
+        return EffectStart(self.delay, self.once, self.repeats, rows if len(rows) > 1 else ())
+
+
+def _bind_effect_cues(row, preview):
+    if preview and preview.cues:
+        row["effectCues"] = {"schema": 1, "keys": preview.cues}
 
 
 def _uniform_scale(m: np.ndarray) -> float | None:
@@ -971,19 +993,23 @@ def _styled_mesh_entries(layer, emitter, transform, position, scale, duration, o
 
 
 def _native_mesh_sampler(glb, texture, sampler):
-    # SamplerState::Sampler (rhi_Type.h) stores U and V in two bits each.
-    if sampler not in (0x201150, 0x201151, 0x201154, 0x201155):
+    # rhi_Type.h SamplerState::Sampler packs U/V/W, min/mag/mip in
+    # independent two-bit fields. Preserve the known client upper bits.
+    if type(sampler) is not int or sampler >> 12 != 0x201:
         raise ValueError("Unsupported native particle sampler")
-    if sampler != 0x201150:
-        clamp = {**glb.samplers[0], "wrapS": 33071 if sampler & 1 else 10497,
-                 "wrapT": 33071 if sampler & 4 else 10497}
-        if clamp not in glb.samplers:
-            glb.samplers.append(clamp)
-        glb.textures[texture]["sampler"] = glb.samplers.index(clamp)
+    u, v, w, minimum, maximum, mip = ((sampler >> shift) & 3 for shift in range(0, 12, 2))
+    if max(u, v, w, mip) > 2 or max(minimum, maximum) > 1:
+        raise ValueError("Invalid native particle sampler")
+    address = (10497, 33071, 33648)  # REPEAT, CLAMP_TO_EDGE, MIRRORED_REPEAT
+    settings = {"wrapS": address[u], "wrapT": address[v], "magFilter": 9728 + maximum,
+                "minFilter": (9728, 9984, 9986)[mip] + minimum}
+    if settings not in glb.samplers:
+        glb.samplers.append(settings)
+    glb.textures[texture]["sampler"] = glb.samplers.index(settings)
     return texture
 
 
-def _styled_mesh_material(glb, game_data, layer, path, image, frames):
+def _styled_mesh_material(glb, game_data, layer, path, image, frames, *, timed=False):
     deform = layer.get("enableVertexAnimation") is True
 
     def atlas_channel(path_key, sampler_key, animated=False):
@@ -1004,12 +1030,18 @@ def _styled_mesh_material(glb, game_data, layer, path, image, frames):
             raise ValueError(f"Invalid particle field {key}")
         return value
 
-    if len(frames) != 1 and not deform:
+    if len(frames) != 1 and not deform and not timed:
         raise ValueError("Unsupported multi-frame styled mesh")
     sampler = layer.get("spriteSampler")
     texture = glb.image(("styledParticle", path, sampler), image, "image/png")
     material = {"texture": _native_mesh_sampler(glb, texture, sampler),
                 "uvScale": vec2("uvScale", "enableUvScale", [1, 1])}
+    if timed and len(frames) > 1:
+        fps = layer.get("frameOverLifeFPS", 0.) if layer.get("frameOverLifeEnabled") else 0.
+        if len(frames) > 64 or type(fps) not in (int, float) or not 0 <= fps < math.inf:
+            raise ValueError("Unsupported mesh atlas timing")
+        material.update(fps=fps, frames=[r[:4] for r in frames], loopFrames=bool(layer.get("loopSpriteAnimation")),
+                        blendFrames=bool(layer.get("enableFrameBlend")))
     if layer.get("enableFlow"):
         flow_texture, rects = atlas_channel("flowmapPath", "flowmapSampler")
         speed, strength = layer.get("flowSpeed"), layer.get("flowOffset")
@@ -1018,7 +1050,7 @@ def _styled_mesh_material(glb, game_data, layer, path, image, frames):
         material["flow"] = {"texture": flow_texture, "rect": rects[0], "speed": speed, "strength": strength,
                             "uvScale": [1, 1], "uvSpeed": [0, 0]}
     if layer.get("enableMask"):
-        mask_texture, rects = atlas_channel("maskSpritePath", "maskSampler", deform)
+        mask_texture, rects = atlas_channel("maskSpritePath", "maskSampler", deform or timed)
         material["mask"] = {"texture": mask_texture, "frames": rects,
                             "scale": vec2("maskUvScale", "enableMaskUvScale", [1, 1])}
     if layer.get("enableNoise"):
@@ -1833,6 +1865,36 @@ def _particle_joint_bindings(scene: dict, joints_by_entity: dict[int, dict[str, 
     return bindings
 
 
+def _socket_force_samples(entry, pose, scale, offset, start, end):
+    """Sample a constant local vector on the common birth/force tick grid.
+
+    The emitter can rotate after a particle detaches. Its inherited velocity
+    uses the birth pose, but each 60 Hz force update uses the pose at that
+    update. Never extrapolate variable birth clocks or a changing scale.
+    """
+    force = entry.get("simpleForce", {})
+    axes = force.get("axes", [])
+    rate = entry["count"]
+    if (entry.get("countVariation") or force.get("world") or not float(rate).is_integer()
+            or not 1 <= rate <= 8192 or entry.get("orientation", 1) != 1
+            or len(axes) != 3 or not all(len(axis) == 1 for axis in axes)):
+        return None
+    vector = np.array([axis[0][1] for axis in axes])
+    frequency = math.lcm(60, int(rate))
+    ticks = (math.floor((end - start) * rate) * (frequency // int(rate))
+             + math.ceil((entry["life"] + entry["lifeVariation"]) * 60) * (frequency // 60))
+    if ticks >= 2048:
+        return None
+    values = []
+    for tick in range(ticks + 1):
+        matrix = pose(offset + start + tick / frequency)
+        size = _uniform_scale(matrix)
+        if size is None or not math.isclose(size, scale, rel_tol=1e-6, abs_tol=1e-6):
+            return None
+        values.append((matrix[:3, :3] / size @ vector).tolist())
+    return {"frequency": frequency, "values": values}
+
+
 def _fixed_force_basis(entry, pose, original_axes, scale, offset, times):
     """A local force needs the same facing throughout integration, not just at birth."""
     force = entry.get("simpleForce")
@@ -1873,9 +1935,21 @@ def _socket_rate_windows(entry, socket_pose, emitter_matrix, scale):
     """Bake object-space pose deltas for the explicit births of a finite rate layer."""
     window = entry.get("spawnWindow") or entry.get("birthWindow")
     repeats = entry.get("repeatCount")
-    if window is None or repeats is None or entry.get("prewarm"):
+    if window is None or entry.get("prewarm"):
         return []
+    entry = entry.copy()
     start, end = window
+    period = entry["duration"]
+    steady = repeats is None
+    if steady:
+        settled = entry.pop("_settledAfter", None)
+        if (settled is None or not math.isfinite(settled) or entry.get("countVariation")
+                or end + entry["life"] + entry["lifeVariation"] > period):
+            return []
+        # Explicit intro bursts, then one repeating burst in the final pose.
+        repeats = 1 + max(0, math.ceil((settled - entry["offset"]) / period))
+        entry["repeatCount"] = repeats
+        entry.pop("clearOnRestart", None)
     # Variable rate draws come from the preview host. Sample one pose for
     # each integration step, including the final fractional step. A variable
     # number of births can share the same pose, including none at all.
@@ -1885,7 +1959,6 @@ def _socket_rate_windows(entry, socket_pose, emitter_matrix, scale):
             or (end - start) * (entry["count"] + entry.get("countVariation", 0.)) >= 8193
             or count * repeats > 65536):
         return []
-    period = entry["duration"]
     duration = max(period, end + entry["life"] + entry["lifeVariation"])
     original_axes = emitter_matrix[:3, :3] / scale
     times = [min(end, start + (i + 1) / 60) if variable else start + (i + 1) / entry["count"]
@@ -1893,8 +1966,11 @@ def _socket_rate_windows(entry, socket_pose, emitter_matrix, scale):
     rows = []
     for cycle in range(repeats):
         offset = entry["offset"] + cycle * period
+        forces = None
         if not _fixed_force_basis(entry, socket_pose, original_axes, scale, offset, times):
-            return []
+            forces = _socket_force_samples(entry, socket_pose, scale, offset, start, end)
+            if not forces or repeats * len(forces["values"]) > 65536:
+                return []
         poses = []
         for at in times:
             pose = socket_pose(offset + at)
@@ -1906,6 +1982,11 @@ def _socket_rate_windows(entry, socket_pose, emitter_matrix, scale):
                 return []
             poses.append([*(pose[:3, 3] - entry["position"]).tolist(), *rotation])
         row = {**entry, "duration": duration, "offset": offset, "repeatCount": 1}
+        if forces is not None:
+            row["socketForces"] = forces
+        if steady and cycle == repeats - 1:
+            row.pop("repeatCount")
+            row["clearOnRestart"] = True
         if variable:
             row.pop("spawnWindow", None)
             row.update(birthWindow=window, mapSingleCycle=True, socketStepPoses=poses)
@@ -2060,6 +2141,10 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                 if not (isinstance(active, list) and len(active) == 4 and any(active)):
                     stats["skipped_lod"] += 1
                     continue
+                if preview and preview.cues and (socket_bound or layer.get("layerType") not in ("particles", "mesh")):
+                    # Detached paths need an independent socket history per activation.
+                    stats["unsupported_particle_restart"] += 1
+                    continue
                 if stripe_entries is not None and layer.get("layerType") in ("particlesStripe", "superEmitter"):
                     parent = None
                     if layer["layerType"] == "superEmitter":
@@ -2125,7 +2210,18 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                     paths = [] if rates is not None and path_stripe_entries is not None else None
                     if joint is None and anchor is None and not start_from:
                         delay = preview.delay if preview is not None else preview_delay
-                        if emitter.get("type") == 4 and rates is not None and socket_bound and socket is not None:
+                        if (emitter.get("type") == 0 and rates is not None and not socket_bound
+                                and layer.get("sizeOverLife3ds")):
+                            from attachment_particle_bursts import stationary_burst
+                            try:
+                                burst = stationary_burst(layer, emitter, duration, delay, m, position, lod, read_atlas)
+                            except (TypeError, OSError, ValueError, KeyError, IndexError):
+                                burst = []
+                            if burst:
+                                rates.extend({**row, "offset": row["offset"] + cycle * duration}
+                                             for cycle in range(repeats) for row in burst)
+                                complete = True
+                        elif emitter.get("type") == 4 and rates is not None and socket_bound and socket is not None:
                             from attachment_particle_bursts import burst_layers
                             for cycle in range(repeats):
                                 try:
@@ -2253,6 +2349,7 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                             texture = glb.image(("nativeFlowAlbedo", path, sampler), image, "image/png")
                             _native_mesh_sampler(glb, texture, sampler)
                             for row in native_rows:
+                                _bind_effect_cues(row, preview)
                                 row.update(mesh=mesh, texture=texture, rect=frames[0][:4],
                                            name=str(entity.get("name", "")), playOnce=bool(preview and preview.once))
                                 if repeats is not None:
@@ -2283,9 +2380,13 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                     if mesh_rows is None:
                         mesh_origin = m[:3, 3] + m[:3, :3] / scale @ spawn_offset
                         mesh_rows = _styled_mesh_entries(layer, emitter, m, mesh_origin, scale, duration, offset)
+                        timed = mesh_rows is None or (len(frames) > 1 and not layer.get("enableVertexAnimation"))
+                        if timed:
+                            mesh_rows = timed_mesh_entries(layer, emitter, m, mesh_origin, scale, duration, offset,
+                                                          _particle_segments)
                         if mesh_rows is not None:
                             try:
-                                styled = _styled_mesh_material(glb, game_data, layer, path, image, frames)
+                                styled = _styled_mesh_material(glb, game_data, layer, path, image, frames, timed=timed)
                             except (OSError, ValueError, UnicodeError):
                                 stats["unsupported_mesh_material"] += 1
                                 continue
@@ -2341,6 +2442,7 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                         mask_record = {"texture": glb.image(("attachmentParticle", mask), mask_image, "image/png"),
                                        "frames": [frame[:4] for frame in mask_frames]}
                     for entry in mesh_rows:
+                        _bind_effect_cues(entry, preview)
                         entry.update(mesh=mesh, texture=texture, rect=frames[0][:4],
                                      name=str(entity.get("name", "")), playOnce=bool(preview and preview.once))
                         if repeats is not None:
@@ -2379,6 +2481,15 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                                            position, quat, texture, frames, duration, offset, scale,
                                            native_life=True, stretch_direction=stretch)
                              for bit in orientations]
+                    if any(entry is None for entry in fixed) and (motion := single_sprite_motion(
+                            layer, emitter, scale, duration, _particle_segments)):
+                        # Use the same deterministic birth for all crossed planes.
+                        fixed = [_sprite_entry({**layer, "particleOrientation": bit, "forces": [], "isLooped": False},
+                                               emitter, position, quat, texture, frames, duration, offset, scale,
+                                               native_life=True) for bit in orientations]
+                        for plane in fixed:
+                            if plane is not None:
+                                plane["follow"] = motion
                     if any(entry is None for entry in fixed) and (effect_starts is None or relaxed):
                         fixed = [_sprite_entry({**render_layer, "particleOrientation": bit}, render_emitter,
                                                position, quat, texture, frames, duration, offset, scale,
@@ -2450,6 +2561,7 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                             entry["sortOrigin"] = m[:3, 3].tolist()
                         if entry.get("randomFrameOnStart"):
                             entry["randomFrameSeed"] = sprite_seed
+                        _bind_effect_cues(entry, preview)
                         if preview is not None and preview.once:
                             entry["playOnce"] = True
                         if repeats is not None:
@@ -2479,7 +2591,13 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                             and "sizeRamp" not in fixed[0]):
                         stats["unsupported_sprite_size_curve"] += 1
                     continue
-                segments = _alpha_segments(layer.get("alphaOverLife"))
+                opacity = layer.get("alphaOverLife")
+                segments = _alpha_segments(opacity)
+                # The rate decoder accepts only linear keys. Keep short step
+                # and cubic curves too, rather than dropping an entire layer.
+                if (not segments and isinstance(opacity, list) and len(opacity) == 2 and opacity[0] == 2
+                        and isinstance(opacity[1], list) and any(k and k[0] != 1 for k in opacity[1])):
+                    segments = _particle_segments(opacity)
                 rate_layer = _rate_sprite_layer(layer)
                 # The effect's restart clears these layers. Arbitrary force
                 # windows and moving sockets require a separate local clock.
@@ -2558,6 +2676,13 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                     entry.update(layerLoop=loop, birthWindow=[layer["startTime"], layer["endTime"]])
                 else:
                     _rate_window(entry, layer, repeats, segments is not None, clear=effect.get("pe.clearOnRestart"))
+                if (socket is not None and repeats is None and effect.get("pe.clearOnRestart") is True
+                        and layer.get("inheritPosition") is False and layer.get("isLooped") is False
+                        and not entry.get("countVariation") and not start_from):
+                    start, end = layer.get("startTime", 0.), min(layer["endTime"], duration)
+                    if 0 <= start < end and end + entry["life"] + entry["lifeVariation"] <= duration:
+                        entry["spawnWindow"] = [start, end]
+                        entry["_settledAfter"] = sockets.settled.get(id(entity))
                 if start_from:
                     entry["prewarm"] = start_from
                 if soft_slope is not None:
@@ -2590,6 +2715,8 @@ def export_attachment_particles(scene: dict, source: Path, glb, game_data: Path,
                         stats["unsupported_particle_socket"] += 1
                 else:
                     outputs = [burst for output in outputs for burst in _finite_spawn_windows(output)]
+                for output in outputs:
+                    _bind_effect_cues(output, preview)
                 if joint is None:
                     if extras is None:
                         entries.extend(outputs)

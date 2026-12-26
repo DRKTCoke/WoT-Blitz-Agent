@@ -126,6 +126,74 @@ def burst_layers(layer, emitter, duration, offset, pose, lod, read_atlas):
     return rows
 
 
+def stationary_burst(layer, emitter, duration, offset, matrix, position, lod, read_atlas):
+    """Single, stationary point parent with point children and inherited birth size.
+
+    ParticleEffectSystem appends the inner groups to the list it is iterating.
+    Their first update sees the parent at age zero, including a zero birth size.
+    """
+    from export_attachment_particles import _child_lod, _matrix_quat, _particle_segments, _uniform_scale
+
+    inner = layer.get("innerEmitter") or {}
+    if (emitter.get("type") != 0 or emitter.get("shortEffect") or inner.get("type") != 0
+            or inner.get("shortEffect") or inner.get("shockwaveMode") != 0 or inner.get("emissionVelocityVector")
+            or layer.get("inheritPosition") is not True or layer.get("isSingle") is not True
+            or any(layer.get(k) for k in ("velocity", "velocityVariation", "lifeVariation", "forces",
+                                          "simplifiedForces", "applyGlobalForces", "isLooped"))
+            or not math.isclose(_uniform_scale(matrix) or 0., 1., abs_tol=1e-6)):
+        return []
+    start, end, life = layer["startTime"], layer["endTime"], layer["life"]
+    if not all(map(_scalar, (start, end, life))) or not 0 <= start < end <= duration or not 0 < life <= 6:
+        return []
+    at = (math.floor(start * 60) + 1) / 60
+    if at > end or at + life <= end:
+        return []
+    size, spread = layer.get("size3d", [1., 1., 0.]), layer.get("sizeVariation3d", [0.] * 3)
+    if len(size) != 3 or len(spread) != 3 or not all(_scalar(x) and x >= 0 for x in (*size, *spread)):
+        return []
+    axes = layer.get("sizeOverLife3ds")
+    if not isinstance(axes, list) or len(axes) != 4 or axes[0] != 2:
+        return []
+    curves = [_particle_segments([2, axis]) for axis in axes[1:3]]
+    basis = _matrix_quat(matrix[:3, :3])
+    if not all(curves) or basis is None:
+        return []
+    draw = random.Random(0).random()
+    parent = {"at": 0., "position": position.tolist(), "velocity": [0., 0., 0.], "life": life, "basis": basis,
+              "size": [size[i] + draw * spread[i] for i in (0, 1)]}
+    source = {"parents": [parent], "scale": curves, "forces": [], "sameTick": True}
+    rows = []
+    for child in inner.get("layers", []):
+        if child.get("isDisabled"):
+            continue
+        mask = _child_lod(layer, child, lod)
+        if (not mask or child.get("layerType") != "particles" or child.get("inheritPosition") is not True
+                or child.get("startTime") != 0 or child.get("inheritChangesScale") or child.get("enableFog")
+                or child.get("applyGlobalForces") or child.get("numberVariation") or child.get("isLooped")
+                or child.get("simplifiedForces") or not isinstance(child.get("spritePath"), str)):
+            return []
+        opacity = _particle_segments(child.get("alphaOverLife", 1.))
+        if not opacity:
+            return []
+        props = {**child, "alphaOverLife": 1.} if "alphaOverLife" in child else child
+        row, rate = _battle_one_shot_layer(props, inner, life, simulate_single=True)
+        if not rate or not row or row.get("orientation", 1) != 1:
+            return []
+        if "alphaOverLife" in child:
+            row["alphaSegments"] = opacity
+        forces = _source_forces(child)
+        if (len(forces) != sum(len(row.get(k, ())) for k in ("constantForces", "frequencyWinds"))
+                or any(f["window"][0] != 0 or f["window"][1] < life + row["life"] + row["lifeVariation"]
+                       for f in forces)):
+            return []
+        tex, frames = read_atlas(child["spritePath"])
+        if lod is not None:
+            row["lod"] = {"distances": lod, "active": mask}
+        rows.append({**row, "particles": True, "parentBurst": source, "texture": tex, "frames": frames,
+                     "position": position.tolist(), "offset": offset + at, "duration": life})
+    return rows
+
+
 def _width_samples(value, life, rng):
     """WGC 11.22.0.30 scalar type 4: interpolated centre and bounded normal width."""
     if not (isinstance(value, list) and len(value) == 2 and value[0] == 2 and len(value[1]) == 2):

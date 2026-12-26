@@ -1455,6 +1455,8 @@ def export_visual(sc2_path: pathlib.Path, glb: Glb, tex: TexStore, mode: str, st
                 if not isinstance(uid, str) or not uid:
                     raise ValueError(f"Missing joint uid: {name}/{key}")
                 uids.append(uid)
+            if len(set(uids)) != len(uids):
+                raise ValueError(f"Duplicate joint uid: {name}")
             base = np.eye(4) if m is None else m
             for idx, (key, joint) in enumerate(ordered):
                 parent = parents[idx]
@@ -1476,6 +1478,10 @@ def export_visual(sc2_path: pathlib.Path, glb: Glb, tex: TexStore, mode: str, st
             skin_index = glb.skin(joint_nodes,
                                   np.stack([(inv @ unbake).T.ravel() for inv in inverse_binds]),
                                   skeleton=joint_nodes[roots[0]])
+            # Keep the complete source order, including joints without a DVAF
+            # track. A consumer can reconstruct SimpleMotion::BindSkeleton
+            # independently of the emitted animation channels.
+            glb.skins[skin_index]["extras"] = {"wotbJointUids": uids}
             skeleton_children = [joint_nodes[i] for i in roots]
             if not matrix_is_identity(base):
                 # Animation tracks replace joint-local TRS. Keep the entity

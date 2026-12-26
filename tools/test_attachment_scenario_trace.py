@@ -313,11 +313,25 @@ class ScenarioSchedulingTests(unittest.TestCase):
         scene = scene_for(nodes)
         state = ScenarioSession(scene, []).run([dict(at=.5, owner=2, custom="OnShoot")], 1.)
         self.assertEqual([row["at"] for row in state["events"]], [.5, .7])
-        actions, _ = attachment_actions(scene)
+        actions, pending = attachment_actions(scene)
+        self.assertFalse(pending)
         self.assertEqual([a.delay for a in actions if a.event == "OnShoot"], [.2])
         tracks = {}
         apply_attachment_preview(scene, actions, ("OnShoot",), switch_timelines=tracks)
         self.assertEqual(list(tracks.values()), [[(0., 0), (.2, 1)]])
+        # A same-named receiver on an unreached script is not covered.
+        script = scene["#sceneComponents"]["0"]["ssc.scripts"]
+        script["other"] = {"nodes": commands(("wake", "Event", event("Alarm Clock")))}
+        scene["#hierarchy"].append({"id": 77, "name": "other", "components": {
+            "0": {"comp.typename": "ScenarioComponent", "scenario.scriptId": "other"}}})
+        self.assertIn("", attachment_actions(scene)[1])
+        scene["#hierarchy"].pop()
+        nodes["hit"]["node"]["defaults"]["Event Name"]["any.value"] = "UnknownSignal"
+        self.assertIn("", attachment_actions(scene)[1])
+        nodes["hit"]["node"]["defaults"]["Event Name"]["any.value"] = "OnShoot"
+        nodes["alarm"]["node"]["defaults"]["delay"]["any.value"] = 150.
+        self.assertIn("", attachment_actions(scene)[1])
+        nodes["alarm"]["node"]["defaults"]["delay"]["any.value"] = .2
         self.assertEqual(scene["#hierarchy"][0]["components"]["1"]["ssc.activeState"], 0)
         with self.assertRaises(ValueError):
             ScenarioSession(scene, []).run([dict(at=0., owner=2, custom="Other")], 1.)

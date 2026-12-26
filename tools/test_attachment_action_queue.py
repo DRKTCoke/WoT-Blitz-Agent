@@ -39,6 +39,60 @@ def fn(name, /, **defaults):
 
 
 class ActionGraphTests(unittest.TestCase):
+    def test_delayed_particle_stop_and_repeated_restarts_do_not_leak_across_activations(self):
+        from export_attachment_particles import EffectStart
+        component = {"comp.typename": "ParticleEffectComponent", "pe.clearOnRestart": True}
+        effect = {"name": "smoke", "components": {"0": component}}
+        scene = {"#hierarchy": [effect]}
+        def play(*events):
+            actions = [Action((effect,), kind, "", delay, repeats) for kind, delay, repeats in events]
+            starts, partial = apply_attachment_preview(scene, actions, ())
+            return starts[id(effect)], partial
+        self.assertEqual(play((1, .1, 1), (4, .3, -1), (4, .4, -1), (1, 2., 1), (1, 3., 1)),
+                         (EffectStart(.1, True, 1, ((.1, True), (.3, False), (2., True), (3., True))), False))
+        self.assertEqual(play((4, .5, -1)), (EffectStart(0., False, None, ((0., True), (.5, False))), False))
+        self.assertEqual(play((1, 0., 1), (4, 0., -1)), (None, False))
+        self.assertEqual(play((4, 0., -1), (1, 0., 1)), (EffectStart(0., True, 1), False))
+        self.assertTrue(play((1, 0., 1), (1, 2., -1))[1])
+        component["pe.clearOnRestart"] = False
+        self.assertTrue(play((1, 0., 1), (1, 2., 1))[1])
+
+    def test_isolated_seek_restart_pair_belongs_to_destination_even_for_external_start(self):
+        from attachment_motion_cues import motion_time
+        from attachment_preview_actions import component_actions
+
+        actor = target("actor")
+        base = {"act.entityName": "*** Self ***", "act.delay": 0., "act.stopAfterNRepeats": 1}
+        edges = actor["components"]["1"] = {"comp.typename": "ActionComponent",
+            "0": {**base, "act.event": 1, "act.type": 15, "act.motionFrameTime": 2.},
+            "1": {**base, "act.event": 1, "act.type": 6},
+            "2": {**base, "act.event": 3, "act.type": 15, "act.motionFrameTime": 1.},
+            "3": {**base, "act.event": 3, "act.type": 6}}
+        root = {"name": "launcher", "#hierarchy": [actor], "components": {"0": {
+            "comp.typename": "ActionComponent", "0": {**base, "act.entityName": "actor", "act.type": 6,
+                                                       "act.event": 2, "act.userEventId": "OnShoot"}}}}
+        scene = {"#hierarchy": [root]}
+        actions, pending = attachment_actions(scene, report_unsupported=True)
+        self.assertFalse(pending)
+        self.assertEqual(len(actions), 2)
+        # The separate trace interpreter still sees the individual instructions.
+        self.assertEqual(component_actions(scene, report_unsupported=True)[1], {""})
+        tracks = {}
+        apply_attachment_preview(scene, actions, ("OnShoot",), motion_starts=tracks)
+        first, second = tracks[id(actor)]
+        self.assertEqual(first, {"at": 0., "repeats": 1, "frameOffset": 2., "restartFrame": 1.})
+        self.assertEqual(second, {"at": 0., "repeats": 1, "restartFrame": 1.})
+        for t, expected in [(0., 2.), (1., 4.), (1.5, 1.), (3.5, 1.), (4., 2.), (.5, 3.)]:
+            self.assertEqual(motion_time(first, t, 5., 2., True), expected)
+        with self.assertRaisesRegex(ValueError, "frameOffset"):
+            motion_time(first, 0., 2., 1., False)
+        for bad in ({"act.event": 8}, {"act.delay": 1.}, {"act.entityName": "other"},
+                    {"act.motionFrameTime": -1.}, {"act.type": 6}):
+            original = edges["2"]
+            edges["2"] = {**original, **bad}
+            self.assertTrue(attachment_actions(scene, report_unsupported=True)[1])
+            edges["2"] = original
+
     def test_first_request_for_authored_state_still_dispatches_initial_activation(self):
         switch = {"ssc.activeState": 0}
         actions = [Action((switch,), 8, "go", 0., 1, 0),
@@ -202,7 +256,80 @@ class SpriteLayerTests(unittest.TestCase):
         self.assertNotIn("_simpleForce", _rate_sprite_layer({"simplifiedForces": [force, force], "life": 2.}))
 
 
+class SocketBasisTests(unittest.TestCase):
+    def test_finite_motion_splits_into_explicit_intro_and_a_held_repeating_pose(self):
+        from export_attachment_particles import _socket_rate_windows
+        from attachment_particle_sockets import _settled_after
+
+        row = {"count": 25., "countVariation": 0., "offset": 0., "duration": 2.,
+               "position": [0., 0., 0.], "life": .1, "lifeVariation": 0.,
+               "spawnWindow": [0., .4], "simpleForce": {"axes": [[[0, 1]], [[0, 0]], [[0, 0]]], "world": False}}
+        def sample(t):
+            m = np.eye(4)
+            if t >= .05:
+                m[:2, :2] = [[0., 1.], [-1., 0.]]
+            m[0, 3] = min(t, 1.)
+            return m
+
+        held = _settled_after([{"at": 0., "repeats": 1}], 2., 2.)
+        intro, tail = _socket_rate_windows({**row, "_settledAfter": held}, sample, np.eye(4), 1.)
+        self.assertNotIn("_settledAfter", intro)
+        self.assertEqual(intro["repeatCount"], 1)
+        self.assertNotIn("repeatCount", tail)
+        self.assertTrue(tail["clearOnRestart"])
+        self.assertEqual(tail["offset"], 2.)
+        self.assertEqual(intro["socketBirthPoses"][0][0], .04)
+        self.assertEqual(tail["socketBirthPoses"][0][0], 1.)
+        table = intro["socketForces"]
+        self.assertEqual(table["frequency"], 300)
+        self.assertEqual(len(table["values"]), 151)
+        self.assertEqual(table["values"][12], [1., 0., 0.])
+        self.assertEqual(table["values"][17], [0., -1., 0.])
+        self.assertIsNone(_settled_after([{"at": 0., "repeats": 1, "restartFrame": .1}], 2., 2.))
+        self.assertIsNone(_settled_after([{"at": 0., "repeats": -1}], 2., 2.))
+        for bad in [{}, {"_settledAfter": 150.}, {"_settledAfter": held, "duration": .4},
+                    {"repeatCount": 1, "count": 101.}, {"repeatCount": 1, "orientation": 8}]:
+            self.assertEqual(_socket_rate_windows({**row, **bad}, sample, np.eye(4), 1.), [])
+
+
 class MotionOwnershipTests(unittest.TestCase):
+    def test_joint_driven_binding_requires_complete_skin_evidence_and_keeps_unused_tracks(self):
+        from export_attachment_motion import add_attachment_animation
+        from export_tank_glb import Glb
+
+        tracks = [{"uid": uid, "channels": [{"target": "translation", "times": np.array([0.]),
+                   "values": np.zeros((1, 3))}]} for uid in ("active", "other")]
+
+        def bind(records, *, inventory=True):
+            glb = Glb()
+            for i, record in enumerate(records):
+                glb.node(f"joint{i}")
+                glb.skin([i], np.eye(4).reshape(1, 16))
+                if inventory:
+                    glb.skins[i]["extras"] = {"wotbJointUids": [record[0]]}
+            data = {"attachmentSkins": [{"skin": i, "joints": {target: i}, "motion": "shared.anim"}
+                                        for i, (_, target) in enumerate(records)]}
+            with patch("export_attachment_motion.read_attachment_clip", return_value=(1., tracks)):
+                add_attachment_animation(glb, Path("pack.sc2"), data)
+            return data, glb.animations[0]["extras"]["wotbMotionBinding"]
+
+        owners = [("active", "active"), ("active", "active")]
+        data, proof = bind(owners)
+        self.assertEqual((proof["schema"], proof["skins"]), (2, [0, 1]))
+        self.assertEqual([t["targets"] for t in proof["tracks"]], [[0, 1], []])
+        self.assertEqual(data["attachment_animation_outside_skin"], 1)
+        self.assertNotIn("attachment_animation_unbound", data)
+        for data, proof in (bind(owners, inventory=False), bind(owners + [("idle", "idle")])):
+            self.assertEqual(proof["schema"], 1)
+            self.assertNotIn("skins", proof)
+            self.assertEqual(data["attachment_animation_unbound"], 1)
+        self.assertEqual(data["attachment_unbound_skins"], 1)
+        with self.assertRaisesRegex(ValueError, "inventory"):
+            bind([("active", "other")])
+        tracks.append(tracks[0])
+        with self.assertRaisesRegex(ValueError, "duplicate DVAF"):
+            bind(owners)
+
     def test_source_clock_controls_clip_sharing_and_visibility_even_with_a_short_track(self):
         from export_attachment_motion import add_attachment_animation
         from export_tank_glb import Glb

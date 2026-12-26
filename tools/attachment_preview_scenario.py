@@ -29,7 +29,7 @@ def scenario_parents(scene):
     return parents
 
 
-def cosmetic_scenario_actions(scene: dict, events: tuple[str, ...], *, finishes=None, preset=None):
+def cosmetic_scenario_actions(scene: dict, events: tuple[str, ...], *, finishes=None, preset=None, alarms=None):
     """Return direct state/motion commands and events with unsupported graphs."""
     scripts = {key: script for component in scene.get("#sceneComponents", {}).values()
                if isinstance(component, dict) for key, script in component.get("ssc.scripts", {}).items()}
@@ -46,7 +46,7 @@ def cosmetic_scenario_actions(scene: dict, events: tuple[str, ...], *, finishes=
             pending.add("")
             continue
         context = {"parents": parents, "variables": script.get("variables", {}), "preset": preset}
-        for entry in nodes.values():
+        for key, entry in nodes.items():
             if entry.get("type") != "ScenarioEventNode":
                 continue
             event = entry["node"].get("ScenarioEventNode.eventName")
@@ -79,7 +79,12 @@ def cosmetic_scenario_actions(scene: dict, events: tuple[str, ...], *, finishes=
                 activation = (id(switch), index)
             elif event == "Alarm Clock":
                 name = event
-                pending.add("")  # A manual alarm preview omits the recurring random clock.
+                # A manual preview cannot prove the producer chain. The
+                # offline queue can prove a finite, isolated custom event.
+                if alarms is None:
+                    pending.add("")
+                else:
+                    alarms.add((owner.get("id"), key))
             else:
                 continue
             if name not in events and event != "Added":

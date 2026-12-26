@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from export_tank_glb import entity_components, nested
@@ -10,6 +10,7 @@ from export_tank_camouflage import visit
 from export_attachment_particles import EffectStart
 from attachment_preview_scenario import cosmetic_scenario_actions
 from attachment_action_queue import schedule_actions
+from attachment_motion_cues import preview_frames
 
 
 # User-event ids as stored in the ActionComponent archive. A preview always
@@ -95,6 +96,8 @@ class Action:
     finish_owner: int | None = None
     start_owner: int | None = None
     fade: tuple[float, float, float] | None = None
+    frame_offset: float | None = None
+    restart_frame: float | None = None
 
 
 def unmapped_action_targets(actions: list[Action]) -> set[int]:
@@ -145,13 +148,18 @@ def fade_settings(components, kind):
     return delay, duration, hold
 
 
-def component_actions(scene: dict, *, report_unsupported: bool = False) -> tuple[list[Action], set[str]]:
+def component_actions(scene: dict, *, report_unsupported: bool = False, restarts=None) -> tuple[list[Action], set[str]]:
     """Resolve ActionComponent targets independently of the Scenario evaluator."""
     actions = []
     pending = set()
     parents = {id(child): parent for parent, _, _ in visit(scene) for child in nested(parent)}
     for owner, components, _ in visit(scene):
+        frames = preview_frames(components) if restarts is not None else None
+        if frames and frames.restart is not None:
+            restarts[id(owner)] = frames.restart
         for action in (components.get("ActionComponent") or {}).values():
+            if frames and id(action) in frames.skip:
+                continue
             if not isinstance(action, dict) or "act.type" not in action:
                 continue
             trigger, kind = action.get("act.event"), action["act.type"]
@@ -184,7 +192,7 @@ def component_actions(scene: dict, *, report_unsupported: bool = False) -> tuple
                     or type(delay) not in (int, float) or not 0 <= delay < float("inf")
                     or action.get("act.delayVariation", 0) != 0
                     or type(repeats) is not int or repeats == 0 or repeats < -1
-                    or (kind == 1 and action.get("act.stopWhenEmpty", False))):
+                    or (kind in (1, 4) and action.get("act.stopWhenEmpty", False))):
                 pending.add(event)
                 continue
             targets = _resolve_targets(owner, path)
@@ -222,7 +230,8 @@ def component_actions(scene: dict, *, report_unsupported: bool = False) -> tuple
             elif kind in (6, 7):
                 if "MotionComponent" in entity_components(target):
                     actions.append(Action((target,), kind, event, delay, repeats, owner=id(owner),
-                                          activation=activation, start_owner=start_owner))
+                                          activation=activation, start_owner=start_owner,
+                                          frame_offset=frames.offsets.get(id(action)) if frames else None))
                 else:
                     pending.add(event)
             elif kind == 10:
@@ -242,7 +251,7 @@ def component_actions(scene: dict, *, report_unsupported: bool = False) -> tuple
     return actions, pending
 
 
-def compiled_alarm_events(scene, groups):
+def compiled_alarm_events(scene, groups, *, reached=None):
     """Compile closed, finite Custom → alarm graphs into the existing action queue.
 
     Only handle isolated previews. A state-activation or motion-finish subscriber
@@ -285,6 +294,8 @@ def compiled_alarm_events(scene, groups):
                 or any(kind != 6 for e in state["events"] for kind, _, _ in e["commands"])):
             return {}, set()
     names = set(subscribers)
+    mapped = set().union(*groups)
+    completed = set()
     mixed = set().union(*(group & names for group in groups if len(group & names) > 1))
     compiled, pending = {}, set()
     for name, owners in subscribers.items():
@@ -307,23 +318,34 @@ def compiled_alarm_events(scene, groups):
                 actions.append((kind, obj, value, event["at"]))
         if name not in pending:
             compiled[name] = actions
+            if name in mapped:
+                completed.update((e["owner"], e["entry"]) for e in state["events"])
+    if reached is not None and not pending:
+        reached.update(completed)
     return compiled, pending
 
 
 def attachment_actions(scene: dict, *, report_unsupported: bool = False, preset=None) -> tuple[list[Action], set[str]]:
     """Return resolvable actions and named events that need other client semantics."""
-    actions, pending = component_actions(scene, report_unsupported=report_unsupported)
+    restarts = {}
+    actions, pending = component_actions(scene, report_unsupported=report_unsupported, restarts=restarts)
     finishes = []
+    alarms, reached = set(), set()
     commands, scenario_pending = cosmetic_scenario_actions(scene, tuple(
-        dict.fromkeys(event for group in PREVIEW_EVENTS.values() for event in group)), finishes=finishes, preset=preset)
+        dict.fromkeys(event for group in PREVIEW_EVENTS.values() for event in group)), finishes=finishes, preset=preset, alarms=alarms)
     for owner, switch, index in finishes:
         if not any(a.finish_owner == owner and a.targets[0] is switch and a.switch_index == index for a in actions):
             actions.append(Action((switch,), 8, "", 0., -1, switch_index=index, finish_owner=owner))
     compiled = {}
     if not any(a.kind in (8, 10) or a.activation is not None for a in actions):
         groups = [set(preview_events(state, actions)) for state in PREVIEW_EVENTS]
-        compiled, failed = compiled_alarm_events(scene, groups)
+        compiled, failed = compiled_alarm_events(scene, groups, reached=reached)
         pending.update(failed)
+    # An alarm receiver must have been visited by this exact owner and
+    # entry in a drained, mapped preview. Never clear unrelated Added
+    # failures or the manual Alarm Clock path on this evidence.
+    if alarms - reached:
+        pending.add("")
     pending.update(scenario_pending.difference(compiled))
 
     def append(event, kind, target, value, delay=0., activation=None):
@@ -339,7 +361,33 @@ def attachment_actions(scene: dict, *, report_unsupported: bool = False, preset=
     for event, rows in compiled.items():
         for row in rows:
             append(event, *row)
+    for owner, frame in restarts.items():
+        starts = [i for i, a in enumerate(actions) if a.kind == 6 and any(id(t) == owner for t in a.targets)]
+        if (not starts or any(actions[i].repeats != 1 for i in starts)
+                or any(a.finish_owner == owner or a.start_owner == owner for a in actions)):
+            pending.add("")
+            continue
+        for i in starts:
+            actions[i] = replace(actions[i], restart_frame=frame)
     return actions, pending
+
+
+def _effect_action(previous, target, time, action):
+    # ActionComponent::OnActionParticleEffectStop calls Stop(!stopWhenEmpty).
+    # Draining stops do not enter this path. Preserve the exact half-open
+    # windows, including a delayed stop before any start or a repeated stop.
+    if action.kind == 4:
+        if time == 0 or previous is None:
+            return None
+        current = previous if isinstance(previous, EffectStart) else EffectStart(0., False)
+        return current.cue(time, False)
+    start = EffectStart(time, action.repeats == 1, None if action.repeats < 1 else action.repeats)
+    if not isinstance(previous, EffectStart) or previous == start:
+        return start
+    effect = entity_components(target).get("ParticleEffectComponent", {})
+    if effect.get("pe.clearOnRestart") is not True or previous.repeats != start.repeats:
+        raise ValueError("Restart requires particle history or a different repeat count")
+    return previous.cue(time, True)
 
 
 def apply_attachment_preview(scene: dict, actions: list[Action], events: tuple[str, ...],
@@ -356,19 +404,19 @@ def apply_attachment_preview(scene: dict, actions: list[Action], events: tuple[s
     root_switch = entity_components(roots[0]).get("StateSwitcherComponent") if len(roots) == 1 else None
     for time, _, _, action in selected:
         for target in action.targets:
-            if action.kind == 1:
-                start = EffectStart(time, action.repeats == 1, None if action.repeats < 1 else action.repeats)
-                previous = starts.get(id(target))
-                if isinstance(previous, EffectStart) and previous != start:
+            if action.kind in (1, 4):
+                try:
+                    starts[id(target)] = _effect_action(starts.get(id(target)), target, time, action)
+                except ValueError:
                     partial = True
-                    continue
-                starts[id(target)] = start
-            elif action.kind == 4 and not time:
-                starts[id(target)] = None
             elif action.kind in (6, 7):
                 if motion_starts is not None:
                     track = motion_starts[id(target)]
                     cue = {"at": time, "repeats": action.repeats if action.kind == 6 else 0}
+                    if action.frame_offset is not None:
+                        cue["frameOffset"] = action.frame_offset
+                    if action.restart_frame is not None:
+                        cue["restartFrame"] = action.restart_frame
                     if not track or track[-1] != cue:
                         track.append(cue)
             elif action.kind in (13, 14) and action.fade is not None and material_fades is not None:

@@ -8,6 +8,7 @@ import struct
 
 import numpy as np
 
+from attachment_motion_cues import cue_key
 from export_attachment_effects import animation_clip
 from export_tank_camouflage import visit
 from export_tank_glb import Glb, decode_bytes, decode_dvpl, nested
@@ -17,10 +18,11 @@ HOLIDAY_MAGIC = "~res:/3d/Tanks/Customization/set_dreams_ny24.sc2"
 CHANNELS = {0: ("translation", 3, 0), 1: ("rotation", 4, 1), 2: ("scale", 1, 0)}
 
 
-def _parse_dvaf(path: Path, *, single_rigid: bool = False) -> tuple[float, list[dict]]:
+def _parse_dvaf(path: Path, *, single_rigid: bool = False, joint_uids: frozenset[str] | None = None) -> tuple[float, list[dict]]:
     """Parse a DVAF clip into tracks/channels (dava.engine AnimationBinaryFormat.md)."""
     payload = decode_dvpl(path.read_bytes())
     header = animation_clip(payload)
+    version = struct.unpack_from("<I", payload, 4)[0]
     if single_rigid and header["trackCount"] != 1:
         raise ValueError(f"Expected one animated joint: {path.name}")
     offset = 24
@@ -33,6 +35,8 @@ def _parse_dvaf(path: Path, *, single_rigid: bool = False) -> tuple[float, list[
     for _ in range(header["trackCount"]):
         uid, offset = read_string(offset)
         name, offset = read_string(offset)
+        if offset + 8 > len(payload):
+            raise ValueError(f"Truncated animation track: {path.name}/{uid}")
         tag, count = struct.unpack_from("<4sI", payload, offset)
         offset += 8
         if tag != b"DVAT" or not 1 <= count <= len(CHANNELS):
@@ -40,15 +44,20 @@ def _parse_dvaf(path: Path, *, single_rigid: bool = False) -> tuple[float, list[
         channels = []
         seen: set[str] = set()
         for _ in range(count):
+            if offset + 16 > len(payload):
+                raise ValueError(f"Truncated animation channel: {path.name}/{uid}")
             target, ctag, dimension, interpolation, compression, keys = struct.unpack_from("<B3x4sBBHI", payload, offset)
             offset += 16
             spec = CHANNELS.get(target)
             if spec is None:
                 raise ValueError(f"Unsupported animation channel: {path.name}/{uid}")
             cname, expected_dimension, expected_interpolation = spec
-            bad_interp = (interpolation != expected_interpolation) if single_rigid else (interpolation not in (0, 1))
-            if (ctag != b"DVAC" or dimension != expected_dimension or bad_interp
-                    or compression != 0 or keys == 0 or (single_rigid and cname in seen)):
+            # DVAC carries an explicit target and element count. DVAF v2
+            # encodes a scale as XYZ instead of a uniform scalar.
+            if version == 2 and cname == "scale":
+                expected_dimension = 3
+            if (ctag != b"DVAC" or dimension != expected_dimension or interpolation != expected_interpolation
+                    or compression != 0 or keys == 0 or cname in seen):
                 raise ValueError(f"Unsupported animation channel: {path.name}/{uid}/{cname}")
             seen.add(cname)
             stride = 4 * (dimension + 1)
@@ -58,17 +67,26 @@ def _parse_dvaf(path: Path, *, single_rigid: bool = False) -> tuple[float, list[
                                    offset=offset).reshape(keys, dimension + 1).copy()
             offset += keys * stride
             times, samples = values[:, 0], values[:, 1:]
-            if (not np.isfinite(values).all() or times[0] < 0
+            if (not np.isfinite(times).all() or times[0] < 0
                     or times[-1] > header["duration"] or np.any(np.diff(times) <= 0)):
                 raise ValueError(f"Invalid animation keys: {path.name}/{uid}/{cname}")
+            if joint_uids is not None and uid not in joint_uids:
+                # No active SimpleMotion owner can sample this track. Keep
+                # its identity and diagnose non-finite data, never copy
+                # samples (including unused NaNs) to glTF accessors.
+                channels.append({"target": cname, "outside": True,
+                                 "nonFinite": not np.isfinite(samples).all()})
+                continue
+            if not np.isfinite(samples).all():
+                raise ValueError(f"Invalid animation samples: {path.name}/{uid}/{cname}")
             if target == 1:
                 lengths = np.linalg.norm(samples, axis=1, keepdims=True)
-                if np.any(lengths == 0):
+                if np.any(lengths == 0) or not np.isfinite(lengths).all():
                     raise ValueError(f"Invalid animation quaternion: {path.name}/{uid}")
                 samples = samples / lengths
             channels.append({"target": cname, "interpolation": interpolation, "times": times, "values": samples})
         tracks.append({"uid": uid, "name": name, "channels": channels})
-    if single_rigid and payload[offset:] != b"\0" * 4:
+    if payload[offset:] != b"\0" * 4:
         raise ValueError(f"Unexpected animation markers: {path.name}")
     return float(header["duration"]), tracks
 
@@ -78,24 +96,25 @@ def read_rigid_track(path: Path):
     duration, tracks = _parse_dvaf(path, single_rigid=True)
     track = tracks[0]
     values = {
-        ch["target"]: (ch["times"], np.repeat(ch["values"], 3, axis=1) if ch["target"] == "scale" else ch["values"])
+        ch["target"]: (ch["times"], np.repeat(ch["values"], 3, axis=1)
+                       if ch["target"] == "scale" and ch["values"].shape[1] == 1 else ch["values"])
         for ch in track["channels"]
     }
     return track["uid"], duration, values
 
 
-def read_attachment_clip(path: Path) -> tuple[float, list[dict]]:
+def read_attachment_clip(path: Path, *, joint_uids: frozenset[str] | None = None) -> tuple[float, list[dict]]:
     """Parse a DVAF clip into tracks/channels (dava.engine AnimationBinaryFormat.md)."""
-    return _parse_dvaf(path, single_rigid=False)
+    return _parse_dvaf(path, joint_uids=joint_uids)
 
 
-def _motion_visibility(schedule: list[dict], duration: float) -> list[tuple[float, bool]]:
+def _motion_visibility(schedule: list[dict], duration: float, rate: float = 1.) -> list[tuple[float, bool]]:
     frames = {0.: False}
     for i, event in enumerate(schedule):
         at, repeats = event["at"], event["repeats"]
         frames[at] = repeats != 0
-        if repeats > 0:
-            end = at + repeats * duration
+        if repeats > 0 and "restartFrame" not in event:
+            end = at + (repeats * duration - event.get("frameOffset", 0.)) / rate
             if i + 1 == len(schedule) or end < schedule[i + 1]["at"]:
                 frames[end] = False
     return sorted(frames.items())
@@ -106,6 +125,25 @@ def playback_clock(duration, rate=1., rewind=False):
                                           for v in (duration, rate)) or not 0 < duration / rate < float("inf")):
         raise ValueError("Invalid motion clock")
     return {"duration": duration, "playbackRate": rate, "rewindOnFinish": rewind}
+
+
+def _skin_owner(glb: Glb, record: dict) -> int | None:
+    """Only a complete ordered SC2 joint inventory proves a track is outside this skin."""
+    if "skin" not in record:
+        return None
+    index = record["skin"]
+    if type(index) is not int or not 0 <= index < len(glb.skins):
+        raise ValueError("Invalid motion skin index")
+    skin = glb.skins[index]
+    uids = skin.get("extras", {}).get("wotbJointUids")
+    if uids is None:
+        return None
+    nodes = skin["joints"]
+    if (not uids or len(uids) != len(nodes) or not all(isinstance(u, str) and u for u in uids)
+            or len(set(uids)) != len(uids) or len(set(nodes)) != len(nodes)
+            or dict(zip(uids, nodes)) != record["joints"]):
+        raise ValueError("Inconsistent motion skin inventory")
+    return index
 
 
 def add_attachment_animation(glb: Glb, source: Path, stats: dict, *, initial_clip_pose: bool = False) -> dict | None:
@@ -125,9 +163,15 @@ def add_attachment_animation(glb: Glb, source: Path, stats: dict, *, initial_cli
             continue
         path = (source.parent / (motion + ".dvpl")).resolve()
         schedule = record.get("schedule")
-        if path not in decoded:
-            decoded[path] = read_attachment_clip(path)
-        duration, tracks = decoded[path]
+        skin = _skin_owner(glb, record)
+        scope = frozenset(record["joints"]) if skin is not None else None
+        decode_key = (path, scope)
+        if decode_key not in decoded:
+            decoded[decode_key] = read_attachment_clip(path, joint_uids=scope)
+            uids = [track["uid"] for track in decoded[decode_key][1]]
+            if not all(isinstance(uid, str) and uid for uid in uids) or len(set(uids)) != len(uids):
+                raise ValueError(f"Missing or duplicate DVAF track UID: {path.name}")
+        duration, tracks = decoded[decode_key]
         clock = playback_clock(duration, record.get("playbackRate", 1.), record.get("rewindOnFinish", False))
         period = duration / clock["playbackRate"]
         if initial_clip_pose:
@@ -139,18 +183,19 @@ def add_attachment_animation(glb: Glb, source: Path, stats: dict, *, initial_cli
                     continue
                 for channel in track["channels"]:
                     sample = channel["values"][0].tolist()
-                    if channel["target"] == "scale":
+                    if channel["target"] == "scale" and len(sample) == 1:
                         sample *= 3
                     glb.nodes[node][channel["target"]] = sample
         if record.get("showDuringMotion"):
             # A popup is visible only during its authored Start/Stop cue,
             # even while the shared lid is open for a different figure.
             node = glb.nodes[record["node"]]
-            node.setdefault("extras", {})["wotbAttachmentVisibility"] = _motion_visibility(schedule or [], period)
+            node.setdefault("extras", {})["wotbAttachmentVisibility"] = _motion_visibility(
+                schedule or [], duration, clock["playbackRate"])
         if schedule == []:
             continue
         key = (path, clock["playbackRate"], clock["rewindOnFinish"],
-               None if schedule is None else tuple((e["at"], e["repeats"]) for e in schedule))
+               None if schedule is None else tuple(cue_key(e, duration) for e in schedule))
         if key not in clips:
             name = path.stem
             suffix = 2
@@ -160,15 +205,23 @@ def add_attachment_animation(glb: Glb, source: Path, stats: dict, *, initial_cli
             names.add(name)
             bindings = [{"uid": t["uid"], "paths": [c["target"] for c in t["channels"]], "targets": []}
                         for t in tracks]
-            clips[key] = {"name": name, "channels": [], "samplers": [], "tracks": tracks, "schedule": schedule,
+            clips[key] = {"name": name, "channels": [], "samplers": [], "schedule": schedule,
                           "binding": {"schema": 1, "owners": 0, "unboundOwners": 0, "tracks": bindings}}
             clips[key]["clock"] = clock
             durations[key] = period
         clip = clips[key]
         binding = clip["binding"]
         binding["owners"] += 1
+        if skin is not None:
+            owners = binding.setdefault("skins", [])
+            if skin in owners:
+                raise ValueError("Duplicate motion skin owner")
+            owners.append(skin)
         before = len(clip["channels"])
-        for track, record_track in zip(clip["tracks"], binding["tracks"], strict=True):
+        for track, record_track in zip(tracks, binding["tracks"], strict=True):
+            non_finite = [c["target"] for c in track["channels"] if c.get("nonFinite")]
+            if non_finite:
+                record_track["nonFiniteOutside"] = non_finite
             node = record["joints"].get(track["uid"])
             if node is None:
                 continue
@@ -198,7 +251,19 @@ def add_attachment_animation(glb: Glb, source: Path, stats: dict, *, initial_cli
         # A DVAF can distribute tracks across several skeletons. Only
         # combine coverage for one file with the exact same cue schedule.
         binding = clip["binding"]
-        missing += sum(len(t["paths"]) for t in binding["tracks"] if not t["targets"])
+        unused = sum(len(t["paths"]) for t in binding["tracks"] if not t["targets"])
+        # SimpleMotion binds *from* each skeleton by exact joint UID. Shared
+        # clips may contain other props, LODs or inactive state branches.
+        # Do not claim coverage for an empty owner or an unproven inventory.
+        if len(binding.get("skins", ())) == binding["owners"] and not binding["unboundOwners"]:
+            binding["schema"] = 2
+            if unused:
+                stats["attachment_animation_outside_skin"] = stats.get("attachment_animation_outside_skin", 0) + unused
+        else:
+            if any(t.get("nonFiniteOutside") for t in binding["tracks"]):
+                raise ValueError("Cannot exclude invalid samples without motion ownership")
+            binding.pop("skins", None)
+            missing += unused
         if not clip["channels"]:
             continue
         glb.animations.append({"name": clip["name"], "channels": clip["channels"],

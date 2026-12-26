@@ -6,8 +6,25 @@ import math
 
 import numpy as np
 
+from attachment_motion_cues import motion_time
 from export_attachment_motion import playback_clock, read_attachment_clip
 from export_tank_glb import compose_static, dava_joint_matrix, entity_components, is_pose_node, matrix_trs, nested, quat_mat
+
+
+def _settled_after(schedule, duration, rate):
+    """A finite cue ends in a held pose, or releases the binding on stop."""
+    if not schedule:
+        return 0.
+    last = schedule[-1]
+    if last["repeats"] < 0 or "restartFrame" in last:
+        return None
+    return last["at"] + (duration * last["repeats"] - last.get("frameOffset", 0.)) / rate
+
+
+class SocketPoses(dict):
+    def __init__(self):
+        super().__init__()
+        self.settled = {}
 
 
 def _sample_channel(channel, time):
@@ -56,11 +73,7 @@ def _joint_pose(skeleton, uid, clip, schedule, rate=1., rewind=False):
     @cache
     def pose(time):
         cue = next((cue for cue in reversed(schedule) if time is not None and time >= cue["at"]), None)
-        clock = None
-        if cue is not None and cue["repeats"]:
-            repeats = cue["repeats"]
-            ended = repeats > 0 and time >= cue["at"] + duration * repeats / rate
-            clock = (0. if rewind else duration) if ended else (time - cue["at"]) * rate % duration
+        clock = motion_time(cue, time, duration, rate, rewind) if cue else None
         result = np.eye(4)
         for name, bind in chain:
             joint_channels = channels.get(name) if clock is not None else None
@@ -84,7 +97,7 @@ def particle_socket_poses(scene, source, motion_starts, initial_transform):
     """Map effects under explicitly bound sockets to object-space pose samplers."""
     if motion_starts is None:
         return {}
-    bindings = {}
+    bindings = SocketPoses()
     clips = {}
 
     def collect(socket, base, relative=None):
@@ -92,6 +105,7 @@ def particle_socket_poses(scene, source, motion_starts, initial_transform):
             components = entity_components(child)
             local = compose_static(relative, components.get("TransformComponent"))
             if "ParticleEffectComponent" in components:
+                bindings.settled[id(child)] = None if base is None else base.settled_after
                 bindings[id(child)] = (None if base is None else
                                        lambda at, base=base, local=local: base(at) if local is None else base(at) @ local)
             collect(child, base, local)
@@ -123,6 +137,7 @@ def particle_socket_poses(scene, source, motion_starts, initial_transform):
                                        motion.get("motion.playbackRate", 1.),
                                        motion.get("simpleMotion.rewindOnFinish", False))
                     sampler = lambda at, pose=pose, base=base: pose(at) if base is None else base @ pose(at)
+                    sampler.settled_after = _settled_after(schedule, clips[path][0], motion.get("motion.playbackRate", 1.))
                 except (KeyError, OSError, TypeError, ValueError):
                     pass
                 collect(socket, sampler)
